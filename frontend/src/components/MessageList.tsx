@@ -5,6 +5,7 @@ import { UserPromptCard } from "./UserPromptCard";
 
 interface MessageListProps {
   conversationId: string;
+  isDemoConversation?: boolean;
   messages: ChatMessage[];
   submittingInputId: string | null;
   cancellingResponseId: string | null;
@@ -20,6 +21,7 @@ interface MessageListProps {
 
 export function MessageList({
   conversationId,
+  isDemoConversation,
   messages,
   submittingInputId,
   cancellingResponseId,
@@ -43,6 +45,7 @@ export function MessageList({
           <AgentResponseCard
             key={message.id}
             conversationId={conversationId}
+            isDemoConversation={isDemoConversation}
             message={message}
             submittingInputId={submittingInputId}
             cancellingResponseId={cancellingResponseId}

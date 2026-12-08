@@ -4,6 +4,7 @@ import { z } from "zod";
 import { hasFalKey } from "../config/env.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { validateBody } from "../middleware/validate.js";
+import { defaultDemoAgentService, type DemoAgentService } from "../services/demoAgent.js";
 import { logSafeAgentError, mapSdkError, type FalAgentService } from "../services/falAgent.js";
 import type { ConversationStore } from "../services/sessionStore.js";
 import { attachDisconnectAbort, initSse, streamResponseSnapshotsToSse, writeSseEvent } from "../utils/sse.js";
@@ -11,6 +12,7 @@ import { attachDisconnectAbort, initSse, streamResponseSnapshotsToSse, writeSseE
 const createConversationSchema = z.object({
   title: z.string().trim().min(1).max(80).optional(),
   categoryHint: z.enum(["image", "video", "general"]).default("general"),
+  mode: z.enum(["live", "demo"]).default("live"),
 });
 
 const sendMessageSchema = z.object({
@@ -27,7 +29,11 @@ function deriveTitleFromPrompt(prompt: string): string {
   return `${cleaned.slice(0, 45).trimEnd()}...`;
 }
 
-export function createConversationsRouter(store: ConversationStore, agentService: FalAgentService) {
+export function createConversationsRouter(
+  store: ConversationStore,
+  agentService: FalAgentService,
+  demoAgentService: DemoAgentService = defaultDemoAgentService,
+) {
   const router = Router();
 
   router.get("/", (_req, res) => {
@@ -39,13 +45,16 @@ export function createConversationsRouter(store: ConversationStore, agentService
       const body = req.body as z.infer<typeof createConversationSchema>;
       let falConversationId: string | null = null;
 
-      if (hasFalKey()) {
+      if (body.mode === "demo") {
+        falConversationId = await demoAgentService.createConversation(body.title);
+      } else if (hasFalKey()) {
         falConversationId = await agentService.createConversation(body.title);
       }
 
       const conversation = store.create({
         title: body.title,
         categoryHint: body.categoryHint,
+        mode: body.mode,
         falConversationId,
       });
 
@@ -65,9 +74,15 @@ export function createConversationsRouter(store: ConversationStore, agentService
       }
 
       // Optionally reconcile active response status if ?sync=true is requested.
-      if (req.query.sync === "true" && conversation.activeResponseId && hasFalKey()) {
+      const syncService =
+        conversation.mode === "demo"
+          ? demoAgentService
+          : hasFalKey()
+            ? agentService
+            : null;
+      if (req.query.sync === "true" && conversation.activeResponseId && syncService) {
         try {
-          const snapshot = await agentService.retrieveResponse(
+          const snapshot = await syncService.retrieveResponse(
             conversation.activeResponseId,
             conversation.id,
           );
@@ -86,18 +101,22 @@ export function createConversationsRouter(store: ConversationStore, agentService
       res.json({ conversation: store.get(conversation.id) });
     } catch (err) {
       const mapped = mapSdkError(err);
-      logSafeAgentError("POST /api/conversations/:id/messages", mapped);
+      logSafeAgentError("GET /api/conversations/:id", mapped);
       next(new HttpError(mapped.statusCode, mapped.code, mapped.message));
     }
   });
 
   router.delete("/:id", (req, res, next) => {
-    const deleted = store.delete(req.params.id);
-    if (!deleted) {
+    const existing = store.get(req.params.id);
+    if (!existing) {
       next(new HttpError(404, "CONVERSATION_NOT_FOUND", "Conversation not found."));
       return;
     }
-    res.status(200).json({ id: req.params.id, deleted: true });
+    if (existing.mode === "demo") {
+      demoAgentService.abortConversationRuns(existing.id);
+    }
+    store.delete(existing.id);
+    res.status(200).json({ id: existing.id, deleted: true });
   });
 
   router.post("/:id/messages", validateBody(sendMessageSchema), async (req, res, next) => {
@@ -107,13 +126,14 @@ export function createConversationsRouter(store: ConversationStore, agentService
       return;
     }
 
+    const activeService = conversation.mode === "demo" ? demoAgentService : agentService;
     const body = req.body as z.infer<typeof sendMessageSchema>;
     const abortController = attachDisconnectAbort(res);
 
     try {
       let falConversationId = conversation.falConversationId;
       if (!falConversationId) {
-        falConversationId = await agentService.createConversation(
+        falConversationId = await activeService.createConversation(
           conversation.title === "New Creative Session"
             ? deriveTitleFromPrompt(body.prompt)
             : conversation.title,
@@ -122,7 +142,7 @@ export function createConversationsRouter(store: ConversationStore, agentService
         store.setFalConversationId(conversation.id, falConversationId);
       }
 
-      const initialSnapshot = await agentService.createResponse({
+      const initialSnapshot = await activeService.createResponse({
         conversationId: conversation.id,
         falConversationId,
         prompt: body.prompt,
@@ -160,7 +180,7 @@ export function createConversationsRouter(store: ConversationStore, agentService
       await streamResponseSnapshotsToSse({
         res,
         store,
-        agentService,
+        agentService: activeService,
         conversationId: conversation.id,
         assistantMessageId,
         initialSnapshot,

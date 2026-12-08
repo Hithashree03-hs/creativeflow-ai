@@ -1,5 +1,10 @@
-import { AlertTriangle, Film, Image as ImageIcon, Sparkles, Wand2 } from "lucide-react";
-import type { AgentAuthStatus, CategoryFilter, HealthStatus } from "../types/chat";
+import { AlertTriangle, Film, Image as ImageIcon, PlayCircle, Sparkles, Wand2 } from "lucide-react";
+import type {
+  AgentAuthStatus,
+  CategoryFilter,
+  ExecutionMode,
+  HealthStatus,
+} from "../types/chat";
 
 interface ExamplePrompt {
   title: string;
@@ -41,20 +46,26 @@ const EXAMPLE_PROMPTS: ExamplePrompt[] = [
 
 interface WelcomeScreenProps {
   activeCategory: CategoryFilter;
+  executionMode: ExecutionMode;
   health: HealthStatus | null;
   healthError: string | null;
   agentAuth: AgentAuthStatus | null;
   onSelectCategory: (category: CategoryFilter) => void;
   onSelectPrompt: (prompt: string) => void;
+  onEnterDemoMode: () => void;
+  onEnterLiveMode: () => void;
 }
 
 export function WelcomeScreen({
   activeCategory,
+  executionMode,
   health,
   healthError,
   agentAuth,
   onSelectCategory,
   onSelectPrompt,
+  onEnterDemoMode,
+  onEnterLiveMode,
 }: WelcomeScreenProps) {
   const visibleExamples =
     activeCategory === "general"
@@ -109,29 +120,75 @@ export function WelcomeScreen({
             <p className="mt-0.5 text-rose-300/90">{healthError}</p>
           </div>
         </div>
-      ) : health && !health.falConfigured ? (
-        <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-          <div>
-            <p className="font-medium">FAL_KEY is not configured yet</p>
-            <p className="mt-0.5 text-amber-300/90">
-              Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
-              <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> to{" "}
-              <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and restart the
-              backend before submitting generation prompts.
-            </p>
+      ) : executionMode === "demo" ? (
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-indigo-400/35 bg-indigo-500/10 p-4 text-xs text-indigo-100">
+          <div className="flex items-start gap-3">
+            <PlayCircle className="mt-0.5 h-4 w-4 shrink-0 text-indigo-300" />
+            <div>
+              <p className="font-semibold">Demo Mode (Simulated Studio Workflow)</p>
+              <p className="mt-1 text-indigo-200/90">
+                Try an underspecified prompt (like &quot;Studio ceramic mug&quot; or &quot;Ocean
+                cliff video&quot;) to walk through clarification, creative plan approval/rejection,
+                simulated SSE progress, and locally bundled Demo Sample downloads — without calling
+                fal.ai.
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={onEnterLiveMode}
+            className="shrink-0 rounded-lg border border-indigo-300/40 bg-zinc-950/60 px-3 py-1.5 font-medium text-indigo-100 transition hover:bg-zinc-900"
+          >
+            Return to Live Mode
+          </button>
+        </div>
+      ) : health && !health.falConfigured ? (
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <p className="font-medium">FAL_KEY is not configured yet</p>
+              <p className="mt-0.5 text-amber-300/90">
+                Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
+                <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> to{" "}
+                <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and restart
+                the backend before submitting Live generation prompts.
+              </p>
+            </div>
+          </div>
+          {health.demoAvailable ? (
+            <button
+              type="button"
+              onClick={onEnterDemoMode}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-3 py-1.5 font-medium text-indigo-100 transition hover:bg-indigo-500/30"
+            >
+              <PlayCircle className="h-3.5 w-3.5" />
+              Try Demo Mode
+            </button>
+          ) : null}
         </div>
       ) : agentAuth && !agentAuth.authenticated ? (
-        <div className="mt-6 flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <div>
-            <p className="font-medium">fal Agent API authentication failed</p>
-            <p className="mt-0.5 text-rose-300/90">
-              {agentAuth.error?.message ||
-                "Verify that FAL_KEY in backend/.env is valid and has AGENT permissions."}
-            </p>
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <div>
+              <p className="font-medium">fal Agent API authentication failed</p>
+              <p className="mt-0.5 text-rose-300/90">
+                {agentAuth.error?.message ||
+                  "Verify that FAL_KEY in backend/.env is valid and has AGENT permissions."}
+              </p>
+            </div>
           </div>
+          {health?.demoAvailable ? (
+            <button
+              type="button"
+              onClick={onEnterDemoMode}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-3 py-1.5 font-medium text-indigo-100 transition hover:bg-indigo-500/30"
+            >
+              <PlayCircle className="h-3.5 w-3.5" />
+              Try Demo Mode
+            </button>
+          ) : null}
         </div>
       ) : null}
 

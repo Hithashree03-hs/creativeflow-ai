@@ -6,12 +6,30 @@ import type {
   ChatMessage,
   ConversationDetail,
   ConversationSummary,
+  ExecutionMode,
   HealthStatus,
   NormalizedAgentSnapshot,
 } from "../types/chat";
 
 const rawApiBase = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
 const API_BASE = rawApiBase || "/api";
+
+/**
+ * Resolves backend-hosted /api asset paths cleanly for both local Vite proxy
+ * (/api/...) and cross-origin production deployments (VITE_API_BASE_URL).
+ */
+export function resolveMediaUrl(rawUrl: string): string {
+  if (!rawUrl.startsWith("/api/")) {
+    return rawUrl;
+  }
+  if (API_BASE === "/api") {
+    return rawUrl;
+  }
+  if (API_BASE.endsWith("/api")) {
+    return `${API_BASE}${rawUrl.slice(4)}`;
+  }
+  return `${API_BASE}${rawUrl}`;
+}
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -75,7 +93,7 @@ export async function listConversations(signal?: AbortSignal): Promise<Conversat
 }
 
 export async function createConversation(
-  input: { title?: string; categoryHint?: CategoryFilter } = {},
+  input: { title?: string; categoryHint?: CategoryFilter; mode?: ExecutionMode } = {},
   signal?: AbortSignal,
 ): Promise<ConversationDetail> {
   const response = await fetch(`${API_BASE}/conversations`, {

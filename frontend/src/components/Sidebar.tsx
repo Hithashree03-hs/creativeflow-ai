@@ -8,12 +8,13 @@ import {
   Video,
   X,
 } from "lucide-react";
-import type { CategoryFilter, ConversationSummary } from "../types/chat";
+import type { CategoryFilter, ConversationSummary, ExecutionMode } from "../types/chat";
 
 interface SidebarProps {
   conversations: ConversationSummary[];
   activeConversationId: string | null;
   activeCategory: CategoryFilter;
+  executionMode: ExecutionMode;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onNewConversation: (category?: CategoryFilter) => void;
@@ -27,6 +28,7 @@ export function Sidebar({
   conversations,
   activeConversationId,
   activeCategory,
+  executionMode,
   isOpenMobile,
   onCloseMobile,
   onNewConversation,
@@ -58,7 +60,9 @@ export function Sidebar({
             </div>
             <div>
               <p className="text-sm font-semibold tracking-tight text-zinc-50">CreativeFlow AI</p>
-              <p className="text-[11px] text-zinc-400">Powered by fal Agent SDK</p>
+              <p className="text-[11px] text-zinc-400">
+                {executionMode === "demo" ? "Explicit Demo Mode" : "Powered by fal Agent SDK"}
+              </p>
             </div>
           </div>
 
@@ -156,6 +160,11 @@ export function Sidebar({
                     >
                       <MessageSquare className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                       <span className="truncate font-medium">{conv.title}</span>
+                      {conv.mode === "demo" ? (
+                        <span className="shrink-0 rounded border border-indigo-400/30 bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-indigo-200 uppercase">
+                          Demo
+                        </span>
+                      ) : null}
                     </button>
                     <button
                       type="button"

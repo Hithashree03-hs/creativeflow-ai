@@ -4,6 +4,7 @@ import type {
   ConversationCategoryHint,
   ConversationRecord,
   ConversationSummary,
+  ExecutionMode,
   NormalizedAgentSnapshot,
   NormalizedArtifact,
 } from "../types/agent.js";
@@ -11,6 +12,7 @@ import type {
 export interface CreateConversationInput {
   title?: string;
   categoryHint?: ConversationCategoryHint;
+  mode?: ExecutionMode;
   falConversationId?: string | null;
 }
 
@@ -49,6 +51,7 @@ function summarizeConversation(record: ConversationRecord): ConversationSummary 
 
   return {
     id: record.id,
+    mode: record.mode,
     falConversationId: record.falConversationId,
     title: record.title,
     categoryHint: record.categoryHint,
@@ -79,6 +82,7 @@ export class InMemoryConversationStore implements ConversationStore {
     const now = new Date().toISOString();
     const record: ConversationRecord = {
       id: randomUUID(),
+      mode: input.mode ?? "live",
       falConversationId: input.falConversationId ?? null,
       title: input.title?.trim() || "New Creative Session",
       categoryHint: input.categoryHint ?? "general",

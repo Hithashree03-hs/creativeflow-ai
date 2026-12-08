@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from "lucide-react
 import type {
   AgentAuthStatus,
   AspectRatioPreference,
+  ExecutionMode,
   HealthStatus,
   StudioSettings,
 } from "../types/chat";
@@ -12,6 +13,8 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: StudioSettings;
   onChange: (next: StudioSettings) => void;
+  executionMode: ExecutionMode;
+  onSwitchMode: (mode: ExecutionMode) => void;
   health: HealthStatus | null;
   agentAuth: AgentAuthStatus | null;
   isCheckingAuth: boolean;
@@ -35,6 +38,8 @@ export function SettingsModal({
   onClose,
   settings,
   onChange,
+  executionMode,
+  onSwitchMode,
   health,
   agentAuth,
   isCheckingAuth,
@@ -138,6 +143,41 @@ export function SettingsModal({
               className="mt-1 h-4 w-4 accent-violet-500"
             />
           </label>
+
+          {health?.demoAvailable ? (
+            <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
+              <p className="font-medium text-zinc-300">Execution Mode</p>
+              <p className="text-[11px] text-zinc-400">
+                Live Mode executes real requests via <code className="text-zinc-300">@fal-ai/client</code>.
+                Demo Mode starts an isolated simulated session with locally bundled samples and
+                never fakes fal.ai auth.
+              </p>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onSwitchMode("live")}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    executionMode === "live"
+                      ? "border-violet-400 bg-violet-600/25 text-white"
+                      : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-600"
+                  }`}
+                >
+                  Live Mode (fal SDK)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchMode("demo")}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    executionMode === "demo"
+                      ? "border-indigo-400 bg-indigo-500/25 text-indigo-100"
+                      : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-600"
+                  }`}
+                >
+                  Demo Mode
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
             <div className="flex items-center justify-between gap-2">

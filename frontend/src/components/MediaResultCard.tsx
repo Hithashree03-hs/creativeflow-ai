@@ -9,7 +9,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { getMediaDownloadUrl } from "../services/api";
+import { getMediaDownloadUrl, resolveMediaUrl } from "../services/api";
 import type { NormalizedArtifact, NormalizedArtifactFile } from "../types/chat";
 
 interface MediaResultCardProps {
@@ -56,11 +56,13 @@ export function MediaResultCard({
         {artifact.files.map((file, index) => {
           const isImage = isImageAsset(artifact, file);
           const isVideo = isVideoAsset(artifact, file);
+          const isDemoSample = Boolean(artifact.isDemoSample);
           const hasError = Boolean(mediaLoadError[index]);
           const downloadUrl = getMediaDownloadUrl(conversationId, artifact.id, index);
+          const resolvedUrl = resolveMediaUrl(file.url);
           const mediaSrc = reloadVersion[index]
-            ? `${file.url}${file.url.includes("?") ? "&" : "?"}retry=${reloadVersion[index]}`
-            : file.url;
+            ? `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}retry=${reloadVersion[index]}`
+            : resolvedUrl;
 
           return (
             <div
@@ -68,6 +70,11 @@ export function MediaResultCard({
               className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/90 shadow-lg"
             >
               <div className="relative flex min-h-[180px] items-center justify-center bg-zinc-900/70">
+                {isDemoSample && !hasError ? (
+                  <span className="pointer-events-none absolute left-3 top-3 z-10 rounded-full border border-indigo-400/40 bg-zinc-950/85 px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-indigo-200 shadow-sm backdrop-blur-xs">
+                    Demo Sample
+                  </span>
+                ) : null}
                 {hasError ? (
                   <div className="flex flex-col items-center justify-center gap-2 p-6 text-center">
                     <AlertTriangle className="h-6 w-6 text-amber-400" />
@@ -111,7 +118,7 @@ export function MediaResultCard({
                     />
                     <button
                       type="button"
-                      onClick={() => setPreviewUrl(file.url)}
+                      onClick={() => setPreviewUrl(resolvedUrl)}
                       aria-label="Expand image preview"
                       className="absolute right-3 top-3 rounded-lg border border-white/15 bg-black/60 p-1.5 text-zinc-200 opacity-0 backdrop-blur-xs transition hover:bg-black/80 group-hover:opacity-100 focus:opacity-100"
                     >
@@ -131,7 +138,7 @@ export function MediaResultCard({
                   <div className="flex flex-col items-center gap-2 p-6 text-xs text-zinc-300">
                     <p className="font-medium">Generated artifact ({file.mimeType})</p>
                     <a
-                      href={file.url}
+                      href={resolvedUrl}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 text-violet-300 hover:underline"
@@ -153,6 +160,11 @@ export function MediaResultCard({
                   <span className="truncate font-medium text-zinc-300">
                     {artifact.producedBy || (isVideo ? "Generated video" : "Generated image")}
                   </span>
+                  {isDemoSample ? (
+                    <span className="rounded border border-indigo-400/35 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
+                      Demo Sample
+                    </span>
+                  ) : null}
                   {file.role && file.role !== "primary" ? (
                     <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400">
                       {file.role}

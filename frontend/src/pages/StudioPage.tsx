@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Loader2, Menu, Sparkles } from "lucide-react";
+import { Loader2, Menu, PlayCircle, Sparkles } from "lucide-react";
 import { MessageList } from "../components/MessageList";
 import { PromptComposer } from "../components/PromptComposer";
 import { SettingsModal } from "../components/SettingsModal";
@@ -18,6 +18,9 @@ export function StudioPage() {
     activeConversation,
     activeCategory,
     setActiveCategory,
+    executionMode,
+    enterDemoMode,
+    enterLiveMode,
     settings,
     setSettings,
     isStreaming,
@@ -59,6 +62,7 @@ export function StudioPage() {
   };
 
   const activeResponseId = activeConversation?.activeResponseId ?? null;
+  const effectiveMode = activeConversation?.mode ?? executionMode;
 
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
@@ -66,6 +70,7 @@ export function StudioPage() {
         conversations={conversations}
         activeConversationId={activeConversation?.id ?? null}
         activeCategory={activeCategory}
+        executionMode={effectiveMode}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         onNewConversation={(category) => startNewConversation(category)}
@@ -95,46 +100,91 @@ export function StudioPage() {
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
-                !health
-                  ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                  : !health.falConfigured
-                    ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                    : agentAuth?.authenticated
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                      : agentAuth
-                        ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                        : "border-zinc-700 bg-zinc-900 text-zinc-300"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  !health
-                    ? "bg-rose-400"
+            {effectiveMode === "demo" ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-300" />
+                  Demo Mode (Simulated)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => enterLiveMode(activeCategory)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-violet-500/40 hover:text-white"
+                >
+                  Switch to Live Mode
+                </button>
+              </>
+            ) : (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
+                    !health
+                      ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                      : !health.falConfigured
+                        ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                        : agentAuth?.authenticated
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : agentAuth
+                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                            : "border-zinc-700 bg-zinc-900 text-zinc-300"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      !health
+                        ? "bg-rose-400"
+                        : !health.falConfigured
+                          ? "bg-amber-400"
+                          : agentAuth?.authenticated
+                            ? "bg-emerald-400"
+                            : agentAuth
+                              ? "bg-rose-400"
+                              : "bg-zinc-400"
+                    }`}
+                  />
+                  {!health
+                    ? "Offline"
                     : !health.falConfigured
-                      ? "bg-amber-400"
+                      ? "FAL_KEY Needed"
                       : agentAuth?.authenticated
-                        ? "bg-emerald-400"
+                        ? "fal Agent Connected"
                         : agentAuth
-                          ? "bg-rose-400"
-                          : "bg-zinc-400"
-                }`}
-              />
-              {!health
-                ? "Offline"
-                : !health.falConfigured
-                  ? "FAL_KEY Needed"
-                  : agentAuth?.authenticated
-                    ? "fal Agent Connected"
-                    : agentAuth
-                      ? "Agent Auth Blocked"
-                      : "Checking Auth..."}
-            </span>
+                          ? "Agent Auth Blocked"
+                          : "Checking Auth..."}
+                </span>
+                {health?.demoAvailable ? (
+                  <button
+                    type="button"
+                    onClick={() => enterDemoMode(activeCategory)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                  >
+                    <PlayCircle className="h-3 w-3" />
+                    Demo Mode
+                  </button>
+                ) : null}
+              </>
+            )}
           </div>
         </header>
 
         <main className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[radial-gradient(ellipse_at_top,_rgba(124,58,237,0.08),_transparent_60%)]">
+          {effectiveMode === "demo" && activeConversation && activeConversation.messages.length > 0 ? (
+            <div className="mx-auto mt-3 flex w-full max-w-4xl px-4 sm:px-6">
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2 text-[11px] text-indigo-200">
+                <span>
+                  <strong>Demo Mode Active:</strong> Progress updates and Demo Sample assets are
+                  simulated locally and not generated by fal.ai.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => enterLiveMode(activeCategory)}
+                  className="font-medium text-indigo-100 underline decoration-indigo-300/50 hover:text-white"
+                >
+                  New Live Session
+                </button>
+              </div>
+            </div>
+          ) : null}
           {actionError ? (
             <div className="mx-auto mt-4 flex w-full max-w-4xl items-center justify-between gap-3 px-4 sm:px-6">
               <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
@@ -157,6 +207,7 @@ export function StudioPage() {
           ) : activeConversation && activeConversation.messages.length > 0 ? (
             <MessageList
               conversationId={activeConversation.id}
+              isDemoConversation={effectiveMode === "demo"}
               messages={activeConversation.messages}
               submittingInputId={submittingInputId}
               cancellingResponseId={cancellingResponseId}
@@ -168,11 +219,14 @@ export function StudioPage() {
           ) : (
             <WelcomeScreen
               activeCategory={activeCategory}
+              executionMode={effectiveMode}
               health={health}
               healthError={healthError}
               agentAuth={agentAuth}
               onSelectCategory={setActiveCategory}
               onSelectPrompt={handleSelectExamplePrompt}
+              onEnterDemoMode={() => enterDemoMode(activeCategory)}
+              onEnterLiveMode={() => enterLiveMode(activeCategory)}
             />
           )}
         </main>
@@ -201,6 +255,14 @@ export function StudioPage() {
         onChange={(next) => {
           setSettings(next);
           setComposerAspectRatio(next.defaultAspectRatio);
+        }}
+        executionMode={effectiveMode}
+        onSwitchMode={(nextMode) => {
+          if (nextMode === "demo") {
+            enterDemoMode(activeCategory);
+          } else {
+            enterLiveMode(activeCategory);
+          }
         }}
         health={health}
         agentAuth={agentAuth}

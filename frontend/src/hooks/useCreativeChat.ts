@@ -21,6 +21,7 @@ import type {
   ChatMessage,
   ConversationDetail,
   ConversationSummary,
+  ExecutionMode,
   HealthStatus,
   NormalizedAgentSnapshot,
   StudioSettings,
@@ -69,6 +70,7 @@ export function useCreativeChat() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversation, setActiveConversation] = useState<ConversationDetail | null>(null);
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>("general");
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>("live");
   const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingConversation, setIsLoadingConversation] = useState(false);
@@ -131,6 +133,7 @@ export function useCreativeChat() {
         .then((detail) => {
           setActiveConversation(detail);
           setActiveCategory(detail.categoryHint);
+          setExecutionMode(detail.mode ?? "live");
         })
         .catch(() => {
           saveActiveConversationId(null);
@@ -250,14 +253,48 @@ export function useCreativeChat() {
     [upsertAssistantMessage],
   );
 
-  const startNewConversation = useCallback((category: CategoryFilter = "general") => {
+  const startNewConversation = useCallback(
+    (category: CategoryFilter = "general", modeOverride?: ExecutionMode) => {
+      streamAbortRef.current?.abort();
+      setIsStreaming(false);
+      setActionError(null);
+      if (modeOverride) {
+        setExecutionMode(modeOverride);
+      }
+      setActiveCategory(category);
+      setActiveConversation(null);
+      saveActiveConversationId(null);
+    },
+    [],
+  );
+
+  const enterDemoMode = useCallback((category?: CategoryFilter) => {
     streamAbortRef.current?.abort();
     setIsStreaming(false);
     setActionError(null);
-    setActiveCategory(category);
+    setExecutionMode("demo");
+    if (category) {
+      setActiveCategory(category);
+    }
     setActiveConversation(null);
     saveActiveConversationId(null);
   }, []);
+
+  const enterLiveMode = useCallback(
+    (category?: CategoryFilter) => {
+      streamAbortRef.current?.abort();
+      setIsStreaming(false);
+      setActionError(null);
+      setExecutionMode("live");
+      if (category) {
+        setActiveCategory(category);
+      }
+      setActiveConversation(null);
+      saveActiveConversationId(null);
+      void refreshHealth();
+    },
+    [refreshHealth],
+  );
 
   const selectConversation = useCallback(
     async (conversationId: string) => {
@@ -269,6 +306,7 @@ export function useCreativeChat() {
         const detail = await getConversation(conversationId, { sync: true });
         setActiveConversation(detail);
         setActiveCategory(detail.categoryHint);
+        setExecutionMode(detail.mode ?? "live");
         saveActiveConversationId(detail.id);
       } catch (err) {
         setActionError(
@@ -320,8 +358,10 @@ export function useCreativeChat() {
         try {
           targetConversation = await createConversation({
             categoryHint: activeCategory,
+            mode: executionMode,
           });
           setActiveConversation(targetConversation);
+          setExecutionMode(targetConversation.mode ?? executionMode);
           saveActiveConversationId(targetConversation.id);
         } catch (err) {
           setActionError(
@@ -427,6 +467,7 @@ export function useCreativeChat() {
       activeCategory,
       activeConversation,
       buildStreamHandlers,
+      executionMode,
       isStreaming,
       refreshConversations,
       settings.askWhenAmbiguous,
@@ -664,6 +705,9 @@ export function useCreativeChat() {
     activeConversation,
     activeCategory,
     setActiveCategory,
+    executionMode,
+    enterDemoMode,
+    enterLiveMode,
     settings,
     setSettings,
     isStreaming,

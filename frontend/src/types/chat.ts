@@ -23,12 +23,15 @@ export type AspectRatioPreference =
   | "2:3"
   | "21:9";
 
+export type ExecutionMode = "live" | "demo";
+
 export type CategoryFilter = "general" | "image" | "video";
 
 export interface HealthStatus {
   status: string;
   service: string;
   falConfigured: boolean;
+  demoAvailable?: boolean;
   nodeVersion: string;
   timestamp: string;
 }
@@ -77,6 +80,7 @@ export interface NormalizedArtifact {
   kind: "media" | "file" | "data" | "composition";
   mediaType?: "image" | "video" | "audio" | "3d";
   producedBy?: string;
+  isDemoSample?: boolean;
   files: NormalizedArtifactFile[];
 }
 
@@ -136,6 +140,7 @@ export interface NormalizedAgentSnapshot {
     error: { code: string; message: string };
   };
   error: { code: string; message: string } | null;
+  isDemo?: boolean;
   stopped: boolean;
   terminal: boolean;
 }
@@ -158,6 +163,7 @@ export interface ChatMessage {
 
 export interface ConversationSummary {
   id: string;
+  mode?: ExecutionMode;
   falConversationId: string | null;
   title: string;
   categoryHint: CategoryFilter;
@@ -170,6 +176,7 @@ export interface ConversationSummary {
 
 export interface ConversationDetail {
   id: string;
+  mode?: ExecutionMode;
   falConversationId: string | null;
   title: string;
   categoryHint: CategoryFilter;

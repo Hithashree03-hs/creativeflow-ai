@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { resolveMediaUrl } from "../services/api";
 
 function createSseStream(events: Array<{ event: string; data: unknown }>): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -835,5 +836,389 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     render(<App />);
     expect(await screen.findByText("Restored prompt")).toBeInTheDocument();
     expect(screen.getByText("fal Agent Connected")).toBeInTheDocument();
+  });
+
+  it("requires explicit Demo Mode opt-in on 403 error, handles Demo workflow end-to-end, and switches back to isolated Live Mode", async () => {
+    const demoConvId = "55555555-5555-4555-8555-555555555555";
+    const createdModes: Array<string | undefined> = [];
+    let demoConvCreated = false;
+    let answerCount = 0;
+    let promptCount = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse(
+          {
+            authenticated: false,
+            error: {
+              code: "FAL_AGENT_PERMISSION_REQUIRED",
+              message:
+                "fal Agent API rejected FAL_KEY (HTTP 403): This API key requires the AGENT preset permissions.",
+            },
+          },
+          403,
+        );
+      }
+
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({
+          conversations: demoConvCreated
+            ? [
+                {
+                  id: demoConvId,
+                  mode: "demo",
+                  falConversationId: "demo_conv_1",
+                  title: "Make a mug",
+                  categoryHint: "image",
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  messageCount: 2,
+                  lastMessagePreview: "Demo Sample ready",
+                  activeResponseId: null,
+                },
+              ]
+            : [],
+        });
+      }
+
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { mode?: string; categoryHint?: string };
+        createdModes.push(body.mode);
+        if (body.mode !== "demo") {
+          return jsonResponse(
+            {
+              error: {
+                code: "FAL_AGENT_PERMISSION_REQUIRED",
+                message:
+                  "fal Agent API rejected FAL_KEY (HTTP 403): This API key requires the AGENT preset permissions.",
+              },
+            },
+            403,
+          );
+        }
+
+        demoConvCreated = true;
+        return jsonResponse(
+          {
+            conversation: {
+              id: demoConvId,
+              mode: "demo",
+              falConversationId: "demo_conv_1",
+              title: "New Creative Session",
+              categoryHint: body.categoryHint ?? "general",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+
+      if (url.endsWith(`/api/conversations/${demoConvId}/messages`) && method === "POST") {
+        promptCount += 1;
+        if (promptCount === 1) {
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: demoConvId,
+                  falConversationId: "demo_conv_1",
+                  title: "Make a mug",
+                  userMessage: {
+                    id: "u_demo_1",
+                    role: "user",
+                    text: "Make a mug",
+                    createdAt: new Date().toISOString(),
+                  },
+                  assistantMessageId: "ast_demo_1",
+                },
+              },
+              {
+                event: "done",
+                data: {
+                  assistantMessageId: "ast_demo_1",
+                  snapshot: {
+                    responseId: "demo_resp_1",
+                    conversationId: demoConvId,
+                    falConversationId: "demo_conv_1",
+                    status: "incomplete",
+                    phase: "waiting_for_input",
+                    sequenceNumber: 2,
+                    outputText: "Demo Mode: Clarifying lighting before generating.",
+                    planSummary: null,
+                    operations: [],
+                    activities: [],
+                    artifacts: [],
+                    finalArtifactIds: [],
+                    pendingInputs: [
+                      {
+                        id: "demo_clarify_1",
+                        kind: "clarification",
+                        status: "pending",
+                        prompt: "Confirm studio lighting:",
+                        questions: [
+                          {
+                            id: "q_light",
+                            text: "Which light setup?",
+                            multiple: false,
+                            allowText: true,
+                            options: [{ id: "opt_morning", label: "Soft morning window light" }],
+                          },
+                        ],
+                      },
+                    ],
+                    error: null,
+                    isDemo: true,
+                    stopped: true,
+                    terminal: false,
+                  },
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        // Turn 2 returns video Demo Sample directly
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: demoConvId,
+                falConversationId: "demo_conv_1",
+                title: "Make a mug",
+                userMessage: {
+                  id: "u_demo_2",
+                  role: "user",
+                  text: "Now show coastal aerial video",
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: "ast_demo_2",
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "ast_demo_2",
+                snapshot: {
+                  responseId: "demo_resp_2",
+                  conversationId: demoConvId,
+                  falConversationId: "demo_conv_1",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: "Demo Mode (Simulated): Locally bundled Demo Sample video ready.",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "demo_art_vid",
+                      kind: "media",
+                      mediaType: "video",
+                      producedBy: "Demo Sample · Coastal Motion Video",
+                      isDemoSample: true,
+                      files: [
+                        {
+                          role: "primary",
+                          url: "/api/demo/assets/coastal-video",
+                          mimeType: "video/mp4",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["demo_art_vid"],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: true,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url.endsWith("/api/responses/demo_resp_1/answer") && method === "POST") {
+        answerCount += 1;
+        if (answerCount === 1) {
+          return new Response(
+            createSseStream([
+              {
+                event: "done",
+                data: {
+                  assistantMessageId: "ast_demo_1",
+                  snapshot: {
+                    responseId: "demo_resp_1",
+                    conversationId: demoConvId,
+                    falConversationId: "demo_conv_1",
+                    status: "incomplete",
+                    phase: "waiting_for_input",
+                    sequenceNumber: 3,
+                    outputText: "Demo Mode: Review creative plan.",
+                    planSummary: "Mode: Explicit Demo Mode\nOutput: Studio Mug",
+                    operations: [],
+                    activities: [],
+                    artifacts: [],
+                    finalArtifactIds: [],
+                    pendingInputs: [
+                      {
+                        id: "demo_approve_1",
+                        kind: "approval",
+                        status: "pending",
+                        prompt: "Approve simulated Demo Sample generation?",
+                        target: { itemId: "demo_plan_1", revision: 1 },
+                        acceptedAnswers: ["approve", "reject"],
+                      },
+                    ],
+                    error: null,
+                    isDemo: true,
+                    stopped: true,
+                    terminal: false,
+                  },
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        return new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "ast_demo_1",
+                snapshot: {
+                  responseId: "demo_resp_1",
+                  conversationId: demoConvId,
+                  falConversationId: "demo_conv_1",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 4,
+                  outputText: "Demo Mode (Simulated Preview): Completed Demo Sample.",
+                  planSummary: "Mode: Explicit Demo Mode\nOutput: Studio Mug",
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "demo_art_img",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "Demo Sample · Studio Product Photo",
+                      isDemoSample: true,
+                      files: [
+                        {
+                          role: "primary",
+                          url: "/api/demo/assets/studio-mug",
+                          mimeType: "image/jpeg",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["demo_art_img"],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: true,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { container } = render(<App />);
+
+    // Live Mode stays default & 403 NEVER auto-switches to Demo Mode
+    expect(await screen.findByText("Agent Auth Blocked")).toBeInTheDocument();
+    const textarea = screen.getByLabelText("Creative prompt");
+    fireEvent.change(textarea, { target: { value: "Blocked live test" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Dismiss")).toBeInTheDocument();
+    expect(createdModes[0]).toBe("live");
+    expect(screen.queryByText("Demo Mode (Simulated)")).not.toBeInTheDocument();
+
+    // User explicitly selects Demo Mode
+    fireEvent.click(screen.getByRole("button", { name: /Try Demo Mode/i }));
+    expect(await screen.findByText("Demo Mode (Simulated)")).toBeInTheDocument();
+
+    // Prompt -> Clarification -> Approval -> Image Demo Sample preview & download
+    fireEvent.change(textarea, { target: { value: "Make a mug" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Soft morning window light")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Soft morning window light"));
+    fireEvent.click(screen.getByText("Continue Generation"));
+
+    expect(await screen.findByText("Approval Required")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Approve & Continue/i }));
+
+    expect(
+      await screen.findByText("Demo Mode (Simulated Preview): Completed Demo Sample."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Demo Sample").length).toBeGreaterThanOrEqual(1);
+    const img = screen.getByAltText("Demo Sample · Studio Product Photo") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/demo/assets/studio-mug");
+    expect(screen.getByRole("link", { name: /Download/i })).toHaveAttribute(
+      "href",
+      `/api/media/download?conversationId=${demoConvId}&artifactId=demo_art_img&fileIndex=0`,
+    );
+
+    // Sidebar lists demo conversation with Demo pill
+    expect(await screen.findByText("Demo")).toBeInTheDocument();
+
+    // Follow-up video prompt in same conversation renders <video> Demo Sample
+    fireEvent.change(textarea, { target: { value: "Now show coastal aerial video" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(
+      await screen.findByText("Demo Mode (Simulated): Locally bundled Demo Sample video ready."),
+    ).toBeInTheDocument();
+    const video = container.querySelector("video");
+    expect(video?.getAttribute("src")).toBe("/api/demo/assets/coastal-video");
+
+    // Switching back to Live Mode starts a separate Live conversation
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Live Mode/i }));
+    expect(await screen.findByText("Agent Auth Blocked")).toBeInTheDocument();
+    expect(screen.queryByText("Demo Mode Active:")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Another live test" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    await waitFor(() => {
+      expect(createdModes).toEqual(["live", "demo", "live"]);
+    });
+
+    // Relative /api URL helper resolves safely
+    expect(resolveMediaUrl("/api/demo/assets/studio-mug")).toBe("/api/demo/assets/studio-mug");
+    expect(resolveMediaUrl("https://v3.fal.media/x.png")).toBe("https://v3.fal.media/x.png");
   });
 });

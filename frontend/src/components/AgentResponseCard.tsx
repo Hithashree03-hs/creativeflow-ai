@@ -6,6 +6,7 @@ import { MediaResultCard } from "./MediaResultCard";
 
 interface AgentResponseCardProps {
   conversationId: string;
+  isDemoConversation?: boolean;
   message: ChatMessage;
   submittingInputId: string | null;
   cancellingResponseId: string | null;
@@ -21,6 +22,7 @@ interface AgentResponseCardProps {
 
 export function AgentResponseCard({
   conversationId,
+  isDemoConversation,
   message,
   submittingInputId,
   cancellingResponseId,
@@ -54,6 +56,7 @@ export function AgentResponseCard({
       <div className="min-w-0 flex-1 space-y-3 rounded-2xl rounded-tl-sm border border-zinc-800/90 bg-zinc-900/50 p-4">
         <GenerationStatus
           snapshot={snapshot}
+          isDemoConversation={isDemoConversation}
           isStreaming={Boolean(message.isStreaming)}
           isCancelling={Boolean(responseId && cancellingResponseId === responseId)}
           onCancel={responseId ? () => void onCancelResponse(responseId) : undefined}

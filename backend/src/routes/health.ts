@@ -17,6 +17,7 @@ export function createHealthRouter(agentService: FalAgentService = defaultFalAge
       status: "ok",
       service: "creativeflow-backend",
       falConfigured,
+      demoAvailable: true,
       nodeVersion: process.version,
       timestamp: new Date().toISOString(),
     });

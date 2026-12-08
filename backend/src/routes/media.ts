@@ -1,3 +1,5 @@
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -5,6 +7,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { HttpError } from "../middleware/errorHandler.js";
 import { validateQuery } from "../middleware/validate.js";
+import {
+  defaultDemoAgentService,
+  getDemoAssetByKey,
+  type DemoAgentService,
+} from "../services/demoAgent.js";
 import { mapSdkError, type FalAgentService } from "../services/falAgent.js";
 import type { ConversationStore } from "../services/sessionStore.js";
 
@@ -94,10 +101,48 @@ function buildSafeFilename(artifactId: string, mimeType: string, index: number):
   return `creativeflow-${safeId}${suffix}.${ext}`;
 }
 
+export function createDemoAssetsRouter() {
+  const router = Router();
+
+  router.get("/assets/:assetKey", async (req, res, next) => {
+    try {
+      const asset = getDemoAssetByKey(req.params.assetKey);
+      if (!asset) {
+        throw new HttpError(404, "DEMO_ASSET_NOT_FOUND", "Requested demo asset was not found.");
+      }
+
+      res.setHeader("Content-Type", asset.mimeType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Cache-Control", "public, max-age=3600");
+
+      await new Promise<void>((resolve, reject) => {
+        res.sendFile(asset.filePath, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (err) {
+      if (res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (err instanceof HttpError) {
+        next(err);
+        return;
+      }
+      next(new HttpError(404, "DEMO_ASSET_UNAVAILABLE", "Demo sample file could not be loaded."));
+    }
+  });
+
+  return router;
+}
+
 export function createMediaRouter(
   store: ConversationStore,
   agentService: FalAgentService,
   fetchImpl: typeof fetch = fetch,
+  demoAgentService: DemoAgentService = defaultDemoAgentService,
 ) {
   const router = Router();
 
@@ -121,6 +166,28 @@ export function createMediaRouter(
       let file = artifact.files[query.fileIndex];
       if (!file) {
         throw new HttpError(404, "ARTIFACT_FILE_NOT_FOUND", "Requested artifact file not found.");
+      }
+
+      if (conversation.mode === "demo") {
+        const demoAsset = demoAgentService.resolveArtifactAsset(artifact.id, query.fileIndex);
+        if (!demoAsset) {
+          throw new HttpError(
+            403,
+            "DISALLOWED_DEMO_ASSET",
+            "Artifact is not a recognized allowlisted Demo Sample.",
+          );
+        }
+
+        const fileStats = await stat(demoAsset.filePath);
+        res.setHeader("Content-Type", demoAsset.mimeType);
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${demoAsset.downloadFilename}"`,
+        );
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Length", String(fileStats.size));
+        await pipeline(createReadStream(demoAsset.filePath), res);
+        return;
       }
 
       if (isUrlExpiredOrExpiring(file.urlExpiresAt)) {

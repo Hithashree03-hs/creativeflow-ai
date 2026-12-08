@@ -1,3 +1,5 @@
+export type ExecutionMode = "live" | "demo";
+
 export type NormalizedStatus =
   | "queued"
   | "in_progress"
@@ -58,6 +60,7 @@ export interface NormalizedArtifact {
   kind: "media" | "file" | "data" | "composition";
   mediaType?: "image" | "video" | "audio" | "3d";
   producedBy?: string;
+  isDemoSample?: boolean;
   files: NormalizedArtifactFile[];
 }
 
@@ -117,6 +120,7 @@ export interface NormalizedAgentSnapshot {
     error: { code: string; message: string };
   };
   error: { code: string; message: string } | null;
+  isDemo?: boolean;
   stopped: boolean;
   terminal: boolean;
 }
@@ -135,6 +139,7 @@ export interface ChatMessageRecord {
 
 export interface ConversationRecord {
   id: string;
+  mode: ExecutionMode;
   falConversationId: string | null;
   title: string;
   categoryHint: ConversationCategoryHint;
@@ -146,6 +151,7 @@ export interface ConversationRecord {
 
 export interface ConversationSummary {
   id: string;
+  mode: ExecutionMode;
   falConversationId: string | null;
   title: string;
   categoryHint: ConversationCategoryHint;

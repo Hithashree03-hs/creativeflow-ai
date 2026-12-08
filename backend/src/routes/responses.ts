@@ -3,6 +3,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { HttpError } from "../middleware/errorHandler.js";
 import { validateBody } from "../middleware/validate.js";
+import { defaultDemoAgentService, type DemoAgentService } from "../services/demoAgent.js";
 import { logSafeAgentError, mapSdkError, type FalAgentService } from "../services/falAgent.js";
 import type { ConversationStore } from "../services/sessionStore.js";
 import { attachDisconnectAbort, initSse, streamResponseSnapshotsToSse, writeSseEvent } from "../utils/sse.js";
@@ -36,7 +37,11 @@ const answerSchema = z.object({
   ]),
 });
 
-export function createResponsesRouter(store: ConversationStore, agentService: FalAgentService) {
+export function createResponsesRouter(
+  store: ConversationStore,
+  agentService: FalAgentService,
+  demoAgentService: DemoAgentService = defaultDemoAgentService,
+) {
   const router = Router();
 
   function findOwningRecord(responseId: string) {
@@ -50,14 +55,15 @@ export function createResponsesRouter(store: ConversationStore, agentService: Fa
 
     return {
       conversation,
+      service: conversation.mode === "demo" ? demoAgentService : agentService,
       assistantMessageId: assistantMessage?.id ?? randomUUID(),
     };
   }
 
   router.get("/:responseId", async (req, res, next) => {
     try {
-      const { conversation, assistantMessageId } = findOwningRecord(req.params.responseId);
-      const snapshot = await agentService.retrieveResponse(req.params.responseId, conversation.id);
+      const { conversation, service, assistantMessageId } = findOwningRecord(req.params.responseId);
+      const snapshot = await service.retrieveResponse(req.params.responseId, conversation.id);
       store.upsertAssistantSnapshot(conversation.id, assistantMessageId, snapshot);
       res.json({ assistantMessageId, snapshot });
     } catch (err) {
@@ -69,9 +75,9 @@ export function createResponsesRouter(store: ConversationStore, agentService: Fa
 
   router.get("/:responseId/stream", async (req, res, next) => {
     try {
-      const { conversation, assistantMessageId } = findOwningRecord(req.params.responseId);
+      const { conversation, service, assistantMessageId } = findOwningRecord(req.params.responseId);
       const abortController = attachDisconnectAbort(res);
-      const initialSnapshot = await agentService.retrieveResponse(
+      const initialSnapshot = await service.retrieveResponse(
         req.params.responseId,
         conversation.id,
         abortController.signal,
@@ -81,7 +87,7 @@ export function createResponsesRouter(store: ConversationStore, agentService: Fa
       await streamResponseSnapshotsToSse({
         res,
         store,
-        agentService,
+        agentService: service,
         conversationId: conversation.id,
         assistantMessageId,
         initialSnapshot,
@@ -103,11 +109,11 @@ export function createResponsesRouter(store: ConversationStore, agentService: Fa
 
   router.post("/:responseId/answer", validateBody(answerSchema), async (req, res, next) => {
     try {
-      const { conversation, assistantMessageId } = findOwningRecord(req.params.responseId);
+      const { conversation, service, assistantMessageId } = findOwningRecord(req.params.responseId);
       const body = req.body as z.infer<typeof answerSchema>;
       const abortController = attachDisconnectAbort(res);
 
-      const answeredSnapshot = await agentService.answerInputRequest(
+      const answeredSnapshot = await service.answerInputRequest(
         req.params.responseId,
         conversation.id,
         {
@@ -124,7 +130,7 @@ export function createResponsesRouter(store: ConversationStore, agentService: Fa
       await streamResponseSnapshotsToSse({
         res,
         store,
-        agentService,
+        agentService: service,
         conversationId: conversation.id,
         assistantMessageId,
         initialSnapshot: answeredSnapshot,
@@ -146,8 +152,8 @@ export function createResponsesRouter(store: ConversationStore, agentService: Fa
 
   router.post("/:responseId/cancel", async (req, res, next) => {
     try {
-      const { conversation, assistantMessageId } = findOwningRecord(req.params.responseId);
-      const snapshot = await agentService.cancelResponse(req.params.responseId, conversation.id);
+      const { conversation, service, assistantMessageId } = findOwningRecord(req.params.responseId);
+      const snapshot = await service.cancelResponse(req.params.responseId, conversation.id);
       store.upsertAssistantSnapshot(conversation.id, assistantMessageId, snapshot);
       res.json({ assistantMessageId, snapshot });
     } catch (err) {

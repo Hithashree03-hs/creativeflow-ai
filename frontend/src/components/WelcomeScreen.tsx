@@ -1,0 +1,173 @@
+import { AlertTriangle, Film, Image as ImageIcon, Sparkles, Wand2 } from "lucide-react";
+import type { AgentAuthStatus, CategoryFilter, HealthStatus } from "../types/chat";
+
+interface ExamplePrompt {
+  title: string;
+  category: "image" | "video";
+  prompt: string;
+  aspectHint: string;
+}
+
+const EXAMPLE_PROMPTS: ExamplePrompt[] = [
+  {
+    title: "Studio Product Photography",
+    category: "image",
+    prompt:
+      "Create a minimalist studio product photo of a matte cobalt ceramic coffee mug on warm travertine stone with soft morning window shadows.",
+    aspectHint: "4:3",
+  },
+  {
+    title: "Editorial Cyberpunk Portrait",
+    category: "image",
+    prompt:
+      "Generate an editorial fashion photograph of a model wearing an iridescent rain jacket in Tokyo during light rain at dusk, 35mm film grain.",
+    aspectHint: "3:4",
+  },
+  {
+    title: "Coastal Drone Motion",
+    category: "video",
+    prompt:
+      "Generate a 5-second cinematic aerial video gliding over misty emerald sea cliffs at golden hour with gentle ocean waves.",
+    aspectHint: "16:9",
+  },
+  {
+    title: "Abstract Glass Kinetic Loop",
+    category: "video",
+    prompt:
+      "Create a smooth looping macro video of translucent glass spheres orbiting in soft studio neon rim lighting.",
+    aspectHint: "1:1",
+  },
+];
+
+interface WelcomeScreenProps {
+  activeCategory: CategoryFilter;
+  health: HealthStatus | null;
+  healthError: string | null;
+  agentAuth: AgentAuthStatus | null;
+  onSelectCategory: (category: CategoryFilter) => void;
+  onSelectPrompt: (prompt: string) => void;
+}
+
+export function WelcomeScreen({
+  activeCategory,
+  health,
+  healthError,
+  agentAuth,
+  onSelectCategory,
+  onSelectPrompt,
+}: WelcomeScreenProps) {
+  const visibleExamples =
+    activeCategory === "general"
+      ? EXAMPLE_PROMPTS
+      : EXAMPLE_PROMPTS.filter((item) => item.category === activeCategory);
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center px-4 py-10 sm:px-8">
+      <div className="text-center">
+        <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-3.5 py-1 text-xs font-medium text-violet-300">
+          <Sparkles className="h-3.5 w-3.5" />
+          Conversational AI Creative Studio
+        </div>
+
+        <h1 className="mt-5 bg-gradient-to-b from-white to-zinc-400 bg-clip-text text-3xl font-semibold tracking-tight text-transparent sm:text-4xl">
+          Describe what you want to create.
+        </h1>
+        <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-zinc-400 sm:text-base">
+          CreativeFlow AI plans shots, asks clarifying questions when helpful, selects tools via
+          the fal Agent SDK, and refines generated images and videos across follow-up turns.
+        </p>
+
+        <div className="mt-6 inline-flex rounded-xl border border-zinc-800 bg-zinc-900/70 p-1 text-xs">
+          {(
+            [
+              { id: "general", label: "All Studio" },
+              { id: "image", label: "Image Studio" },
+              { id: "video", label: "Video Studio" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onSelectCategory(tab.id)}
+              className={`rounded-lg px-3 py-1.5 font-medium transition ${
+                activeCategory === tab.id
+                  ? "bg-zinc-800 text-zinc-100 shadow-xs"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {healthError ? (
+        <div className="mt-6 flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <div>
+            <p className="font-medium">Backend API unreachable</p>
+            <p className="mt-0.5 text-rose-300/90">{healthError}</p>
+          </div>
+        </div>
+      ) : health && !health.falConfigured ? (
+        <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <div>
+            <p className="font-medium">FAL_KEY is not configured yet</p>
+            <p className="mt-0.5 text-amber-300/90">
+              Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
+              <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> to{" "}
+              <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and restart the
+              backend before submitting generation prompts.
+            </p>
+          </div>
+        </div>
+      ) : agentAuth && !agentAuth.authenticated ? (
+        <div className="mt-6 flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <div>
+            <p className="font-medium">fal Agent API authentication failed</p>
+            <p className="mt-0.5 text-rose-300/90">
+              {agentAuth.error?.message ||
+                "Verify that FAL_KEY in backend/.env is valid and has AGENT permissions."}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="mt-8 grid gap-3 sm:grid-cols-2">
+        {visibleExamples.map((example) => (
+          <button
+            key={example.title}
+            type="button"
+            onClick={() => onSelectPrompt(example.prompt)}
+            className="group flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-4 text-left transition hover:border-violet-500/40 hover:bg-zinc-900"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                  {example.category === "image" ? (
+                    <ImageIcon className="h-3.5 w-3.5 text-violet-400" />
+                  ) : (
+                    <Film className="h-3.5 w-3.5 text-cyan-400" />
+                  )}
+                  {example.title}
+                </span>
+                <span className="rounded-md border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                  {example.aspectHint}
+                </span>
+              </div>
+              <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-zinc-400">
+                {example.prompt}
+              </p>
+            </div>
+            <span className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-violet-300 opacity-80 transition group-hover:opacity-100">
+              <Wand2 className="h-3 w-3" />
+              Try prompt
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: creativeflow-ai-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: REQUEST_TIMEOUT_MS
+        value: 300000
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: FAL_KEY
+        sync: false

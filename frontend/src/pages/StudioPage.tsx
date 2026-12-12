@@ -99,17 +99,17 @@ export function StudioPage() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-950/80 px-4 backdrop-blur-md">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/80 px-3 backdrop-blur-md sm:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}
               aria-label="Open navigation menu"
-              className="rounded-lg border border-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-900 md:hidden"
+              className="shrink-0 rounded-lg border border-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-900 md:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <Sparkles className="h-4 w-4 shrink-0 text-violet-400 md:hidden" />
               <h2 className="truncate text-sm font-medium text-zinc-200">
                 {activeConversation ? activeConversation.title : "New Creative Session"}
@@ -117,17 +117,17 @@ export function StudioPage() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 text-xs">
+          <div className="flex max-w-[68%] shrink-0 items-center gap-1.5 text-xs sm:max-w-none sm:gap-2">
             {effectiveMode === "demo" ? (
               <>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200">
-                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-300" />
-                  Demo Mode (Simulated)
+                <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-300" />
+                  <span className="truncate">Demo Mode (Simulated)</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => enterLiveMode(activeCategory)}
-                  className="whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-violet-500/40 hover:text-white"
+                  className="shrink-0 whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-violet-500/40 hover:text-white"
                 >
                   Switch to Live Mode
                 </button>
@@ -135,7 +135,7 @@ export function StudioPage() {
             ) : (
               <>
                 <span
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] ${
+                  className={`inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
                     !health
                       ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
                       : usesCloudflareBadge
@@ -152,7 +152,7 @@ export function StudioPage() {
                   }`}
                 >
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       !health
                         ? "bg-rose-400"
                         : usesCloudflareBadge
@@ -168,25 +168,27 @@ export function StudioPage() {
                                   : "bg-zinc-400"
                     }`}
                   />
-                  {!health
-                    ? "Offline"
-                    : usesCloudflareBadge
-                      ? "Cloudflare · flux-1-schnell"
-                      : liveProvider === "cloudflare" && !isVideoCategory
-                        ? "Cloudflare Config Needed"
-                        : !health.falConfigured
-                          ? "FAL_KEY Needed"
-                          : agentAuth?.authenticated
-                            ? "fal Agent Connected"
-                            : agentAuth
-                              ? "Agent Auth Blocked"
-                              : "Checking Auth..."}
+                  <span className="truncate">
+                    {!health
+                      ? "Offline"
+                      : usesCloudflareBadge
+                        ? "Cloudflare · flux-1-schnell"
+                        : liveProvider === "cloudflare" && !isVideoCategory
+                          ? "Cloudflare Config Needed"
+                          : !health.falConfigured
+                            ? "FAL_KEY Needed"
+                            : agentAuth?.authenticated
+                              ? "fal Agent Connected"
+                              : agentAuth
+                                ? "Agent Auth Blocked"
+                                : "Checking Auth..."}
+                  </span>
                 </span>
                 {health?.demoAvailable ? (
                   <button
                     type="button"
                     onClick={() => enterDemoMode(activeCategory)}
-                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
                   >
                     <PlayCircle className="h-3 w-3" />
                     Demo Mode

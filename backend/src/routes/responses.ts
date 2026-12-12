@@ -3,6 +3,10 @@ import { Router } from "express";
 import { z } from "zod";
 import { HttpError } from "../middleware/errorHandler.js";
 import { validateBody } from "../middleware/validate.js";
+import {
+  defaultCloudflareImageService,
+  type CloudflareImageService,
+} from "../services/cloudflareImage.js";
 import { defaultDemoAgentService, type DemoAgentService } from "../services/demoAgent.js";
 import { logSafeAgentError, mapSdkError, type FalAgentService } from "../services/falAgent.js";
 import type { ConversationStore } from "../services/sessionStore.js";
@@ -41,6 +45,7 @@ export function createResponsesRouter(
   store: ConversationStore,
   agentService: FalAgentService,
   demoAgentService: DemoAgentService = defaultDemoAgentService,
+  cloudflareService: CloudflareImageService | null = defaultCloudflareImageService,
 ) {
   const router = Router();
 
@@ -53,9 +58,16 @@ export function createResponsesRouter(
       .reverse()
       .find((m) => m.role === "assistant" && m.responseId === responseId);
 
+    const service =
+      conversation.mode === "demo"
+        ? demoAgentService
+        : cloudflareService?.hasResponse(responseId)
+          ? cloudflareService
+          : agentService;
+
     return {
       conversation,
-      service: conversation.mode === "demo" ? demoAgentService : agentService,
+      service,
       assistantMessageId: assistantMessage?.id ?? randomUUID(),
     };
   }

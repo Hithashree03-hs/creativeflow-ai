@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { AnswerSubmissionInput, ChatMessage } from "../types/chat";
+import type { AnswerSubmissionInput, ChatMessage, NormalizedArtifact } from "../types/chat";
 import { AgentResponseCard } from "./AgentResponseCard";
 import { UserPromptCard } from "./UserPromptCard";
 
@@ -17,6 +17,7 @@ interface MessageListProps {
   onCancelResponse: (responseId: string) => Promise<void>;
   onReconnectResponse: (responseId: string) => Promise<void>;
   onRetryTurn: (message: ChatMessage) => Promise<void>;
+  onUseArtifactAsInput?: (artifact: NormalizedArtifact, fileIndex: number) => void;
 }
 
 export function MessageList({
@@ -29,6 +30,7 @@ export function MessageList({
   onCancelResponse,
   onReconnectResponse,
   onRetryTurn,
+  onUseArtifactAsInput,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -53,6 +55,7 @@ export function MessageList({
             onCancelResponse={onCancelResponse}
             onReconnectResponse={onReconnectResponse}
             onRetryTurn={onRetryTurn}
+            onUseArtifactAsInput={onUseArtifactAsInput}
           />
         ),
       )}

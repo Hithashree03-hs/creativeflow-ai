@@ -57,6 +57,7 @@ interface DemoRunState {
   falConversationId: string;
   prompt: string;
   aspectRatio?: AspectRatioPreference;
+  attachmentLabels: string[];
   askWhenAmbiguous: boolean;
   reviewBeforeGenerating: boolean;
   matchResult: DemoPromptMatchResult;
@@ -279,9 +280,15 @@ function buildPlanSummary(run: DemoRunState): string {
       ? `Output: Closest locally bundled ${asset.producedByLabel} (${reason}; thematic demo preview, not newly generated)`
       : `Output: Locally bundled ${asset.producedByLabel} (${reason})`;
 
+  const attachmentLine =
+    run.attachmentLabels.length > 0
+      ? `Attached references (Demo Mode simulated input): ${run.attachmentLabels.join(", ")}`
+      : null;
+
   return [
     `Mode: Explicit Demo Mode (simulated studio workflow — no fal.ai model inference)`,
     `Brief: "${run.prompt}"`,
+    ...(attachmentLine ? [attachmentLine] : []),
     `Interpreted request: ${interpretation.summary}`,
     directionNotes,
     `Target format: ${mediaDesc} · Aspect ratio ${ratio}`,
@@ -400,16 +407,20 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
       run.turnNumber > 1
         ? `Demo Mode (Simulated Refinement · Turn ${run.turnNumber})`
         : "Demo Mode (Simulated Preview)";
+    const attachmentNotice =
+      run.attachmentLabels.length > 0
+        ? ` Attached inputs (${run.attachmentLabels.join(", ")}) are simulated in Demo Mode and are not processed by an image-editing model.`
+        : "";
 
     if (isGenericFallback) {
-      return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai).`;
+      return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai).${attachmentNotice}`;
     }
 
     if (matchTier === "partial") {
-      return `${turnPrefix}: Workflow completed for "${run.prompt}". Shown below is the closest matching locally bundled Demo Sample ${mediaWord} based on ${reason} (not newly generated via fal.ai).`;
+      return `${turnPrefix}: Workflow completed for "${run.prompt}". Shown below is the closest matching locally bundled Demo Sample ${mediaWord} based on ${reason} (not newly generated via fal.ai).${attachmentNotice}`;
     }
 
-    return `${turnPrefix}: Workflow completed for "${run.prompt}". Shown below is a locally bundled Demo Sample ${mediaWord} (not generated via fal.ai).`;
+    return `${turnPrefix}: Workflow completed for "${run.prompt}". Shown below is a locally bundled Demo Sample ${mediaWord} (not generated via fal.ai).${attachmentNotice}`;
   }
 
   async function runGenerationSimulation(run: DemoRunState): Promise<void> {
@@ -669,6 +680,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         falConversationId: params.falConversationId,
         prompt: params.prompt,
         aspectRatio: params.aspectRatio,
+        attachmentLabels: (params.attachments ?? []).map((att) => att.label),
         askWhenAmbiguous: params.askWhenAmbiguous ?? true,
         reviewBeforeGenerating: params.reviewBeforeGenerating ?? false,
         matchResult,

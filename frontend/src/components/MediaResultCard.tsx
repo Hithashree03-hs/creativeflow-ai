@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Maximize2,
   RefreshCw,
+  Wand2,
   X,
 } from "lucide-react";
 import { getMediaDownloadUrl, resolveMediaUrl } from "../services/api";
@@ -16,6 +17,7 @@ interface MediaResultCardProps {
   conversationId: string;
   artifact: NormalizedArtifact;
   onRetryTurn?: () => void;
+  onUseAsInput?: (artifact: NormalizedArtifact, fileIndex: number) => void;
 }
 
 function isImageAsset(artifact: NormalizedArtifact, file: NormalizedArtifactFile): boolean {
@@ -30,6 +32,7 @@ export function MediaResultCard({
   conversationId,
   artifact,
   onRetryTurn,
+  onUseAsInput,
 }: MediaResultCardProps) {
   const [mediaLoadError, setMediaLoadError] = useState<Record<number, boolean>>({});
   const [reloadVersion, setReloadVersion] = useState<Record<number, number>>({});
@@ -175,14 +178,27 @@ export function MediaResultCard({
                   </span>
                 </div>
 
-                <a
-                  href={downloadUrl}
-                  download
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/40 hover:bg-zinc-800 hover:text-white"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download
-                </a>
+                <div className="flex items-center gap-2">
+                  {onUseAsInput && (isImage || isVideo) && !hasError ? (
+                    <button
+                      type="button"
+                      onClick={() => onUseAsInput(artifact, index)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2.5 py-1.5 text-xs font-medium text-violet-200 transition hover:border-violet-400/50 hover:bg-violet-500/25 hover:text-white"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      {isImage ? "Edit / Animate" : "Edit Video"}
+                    </button>
+                  ) : null}
+
+                  <a
+                    href={downloadUrl}
+                    download
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/40 hover:bg-zinc-800 hover:text-white"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download
+                  </a>
+                </div>
               </div>
             </div>
           );

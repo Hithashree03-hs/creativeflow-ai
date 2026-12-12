@@ -15,6 +15,7 @@ interface SidebarProps {
   activeConversationId: string | null;
   activeCategory: CategoryFilter;
   executionMode: ExecutionMode;
+  cloudflareConfigured?: boolean;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onNewConversation: (category?: CategoryFilter) => void;
@@ -29,6 +30,7 @@ export function Sidebar({
   activeConversationId,
   activeCategory,
   executionMode,
+  cloudflareConfigured = false,
   isOpenMobile,
   onCloseMobile,
   onNewConversation,
@@ -61,7 +63,11 @@ export function Sidebar({
             <div>
               <p className="text-sm font-semibold tracking-tight text-zinc-50">CreativeFlow AI</p>
               <p className="text-[11px] text-zinc-400">
-                {executionMode === "demo" ? "Explicit Demo Mode" : "Powered by fal Agent SDK"}
+                {executionMode === "demo"
+                  ? "Explicit Demo Mode"
+                  : cloudflareConfigured
+                    ? "Cloudflare + fal Studio"
+                    : "Powered by fal Agent SDK"}
               </p>
             </div>
           </div>

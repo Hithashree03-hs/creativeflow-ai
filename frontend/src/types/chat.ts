@@ -25,12 +25,18 @@ export type AspectRatioPreference =
 
 export type ExecutionMode = "live" | "demo";
 
+export type LiveProvider = "auto" | "cloudflare" | "fal";
+
+export type ActiveServiceProvider = "cloudflare" | "fal" | "demo";
+
 export type CategoryFilter = "general" | "image" | "video";
 
 export interface HealthStatus {
   status: string;
   service: string;
   falConfigured: boolean;
+  cloudflareConfigured?: boolean;
+  cloudflareModel?: string;
   demoAvailable?: boolean;
   nodeVersion: string;
   timestamp: string;
@@ -39,6 +45,7 @@ export interface HealthStatus {
 export interface AgentAuthStatus {
   authenticated: boolean;
   service?: string;
+  model?: string;
   error?: {
     code: string;
     message: string;
@@ -141,8 +148,25 @@ export interface NormalizedAgentSnapshot {
   };
   error: { code: string; message: string } | null;
   isDemo?: boolean;
+  provider?: ActiveServiceProvider;
   stopped: boolean;
   terminal: boolean;
+}
+
+export interface MessageAttachment {
+  id: string;
+  kind: "upload" | "artifact";
+  mediaType: "image" | "video";
+  mimeType: string;
+  label: string;
+  previewUrl: string;
+  fileIndex?: number;
+}
+
+export interface AttachmentRef {
+  kind: "upload" | "artifact";
+  id: string;
+  fileIndex?: number;
 }
 
 export interface ChatMessage {
@@ -151,12 +175,14 @@ export interface ChatMessage {
   text: string;
   createdAt: string;
   aspectRatio?: AspectRatioPreference;
+  attachments?: MessageAttachment[];
   responseId?: string;
   snapshot?: NormalizedAgentSnapshot;
   clientError?: {
     code: string;
     message: string;
     retryPrompt?: string;
+    retryAttachments?: MessageAttachment[];
   };
   isStreaming?: boolean;
 }
@@ -164,6 +190,7 @@ export interface ChatMessage {
 export interface ConversationSummary {
   id: string;
   mode?: ExecutionMode;
+  provider?: LiveProvider;
   falConversationId: string | null;
   title: string;
   categoryHint: CategoryFilter;
@@ -177,6 +204,7 @@ export interface ConversationSummary {
 export interface ConversationDetail {
   id: string;
   mode?: ExecutionMode;
+  provider?: LiveProvider;
   falConversationId: string | null;
   title: string;
   categoryHint: CategoryFilter;

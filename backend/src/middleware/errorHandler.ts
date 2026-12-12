@@ -52,6 +52,21 @@ export function errorHandler(
     return;
   }
 
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "type" in err &&
+    (err as { type?: unknown }).type === "entity.too.large"
+  ) {
+    res.status(413).json({
+      error: {
+        code: "MEDIA_TOO_LARGE",
+        message: "Request payload exceeds the maximum allowed size limit.",
+      },
+    });
+    return;
+  }
+
   const safeMessage =
     err instanceof Error ? err.message : "An unexpected server error occurred.";
   console.error("[backend] Unhandled error:", safeMessage);

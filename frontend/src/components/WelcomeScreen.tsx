@@ -1,9 +1,10 @@
-import { AlertTriangle, Film, Image as ImageIcon, PlayCircle, Sparkles, Wand2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Film, Image as ImageIcon, PlayCircle, Sparkles, Wand2 } from "lucide-react";
 import type {
   AgentAuthStatus,
   CategoryFilter,
   ExecutionMode,
   HealthStatus,
+  LiveProvider,
 } from "../types/chat";
 
 interface ExamplePrompt {
@@ -47,6 +48,7 @@ const EXAMPLE_PROMPTS: ExamplePrompt[] = [
 interface WelcomeScreenProps {
   activeCategory: CategoryFilter;
   executionMode: ExecutionMode;
+  liveProvider?: LiveProvider;
   health: HealthStatus | null;
   healthError: string | null;
   agentAuth: AgentAuthStatus | null;
@@ -59,6 +61,7 @@ interface WelcomeScreenProps {
 export function WelcomeScreen({
   activeCategory,
   executionMode,
+  liveProvider = "auto",
   health,
   healthError,
   agentAuth,
@@ -84,8 +87,8 @@ export function WelcomeScreen({
           Describe what you want to create.
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-zinc-400 sm:text-base">
-          CreativeFlow AI plans shots, asks clarifying questions when helpful, selects tools via
-          the fal Agent SDK, and refines generated images and videos across follow-up turns.
+          CreativeFlow AI generates images via Cloudflare Workers AI or the fal Agent SDK, plans
+          multi-step shots, and refines images and videos across follow-up turns.
         </p>
 
         <div className="mt-6 inline-flex rounded-xl border border-zinc-800 bg-zinc-900/70 p-1 text-xs">
@@ -142,17 +145,52 @@ export function WelcomeScreen({
             Return to Live Mode
           </button>
         </div>
+      ) : health && health.cloudflareConfigured && (activeCategory !== "video" && liveProvider !== "fal") ? (
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-100">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div>
+              <p className="font-semibold">
+                Cloudflare Workers AI Ready ({health.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell"})
+              </p>
+              <p className="mt-1 text-emerald-200/90">
+                Live image generation runs on Cloudflare Workers AI&apos;s free daily tier (10,000
+                Neurons/day shared allowance, no auto-retry). Video generation retains fal Agent SDK
+                behavior{!health.falConfigured ? " and requires FAL_KEY." : "."}
+              </p>
+            </div>
+          </div>
+        </div>
       ) : health && !health.falConfigured ? (
         <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <p className="font-medium">FAL_KEY is not configured yet</p>
+              <p className="font-medium">
+                {health.cloudflareConfigured && activeCategory === "video"
+                  ? "Video generation requires FAL_KEY"
+                  : "FAL_KEY is not configured yet"}
+              </p>
               <p className="mt-0.5 text-amber-300/90">
-                Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
-                <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> to{" "}
-                <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and restart
-                the backend before submitting Live generation prompts.
+                {health.cloudflareConfigured && activeCategory === "video" ? (
+                  <>
+                    Live video generation and uploaded image/video editing use the official{" "}
+                    <code className="rounded bg-black/30 px-1 py-0.5">@fal-ai/client</code> Agent
+                    SDK (no verified free generative text-to-video API is available without paid
+                    credits). Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>
+                    -preset <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> to{" "}
+                    <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> for Live
+                    video generation.
+                  </>
+                ) : (
+                  <>
+                    Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
+                    <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> or Cloudflare
+                    Workers AI credentials to{" "}
+                    <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and
+                    restart the backend before submitting Live generation prompts.
+                  </>
+                )}
               </p>
             </div>
           </div>

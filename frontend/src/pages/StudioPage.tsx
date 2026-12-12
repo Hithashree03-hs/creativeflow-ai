@@ -14,22 +14,32 @@ export function StudioPage() {
     healthError,
     agentAuth,
     isCheckingAuth,
+    cloudflareAuth,
+    isCheckingCloudflareAuth,
     conversations,
     activeConversation,
     activeCategory,
     setActiveCategory,
     executionMode,
+    liveProvider,
+    setLiveProvider,
     enterDemoMode,
     enterLiveMode,
     settings,
     setSettings,
     isStreaming,
     isLoadingConversation,
+    isUploadingAttachment,
+    pendingAttachments,
+    attachUploadedFiles,
+    attachArtifactReference,
+    removePendingAttachment,
     submittingInputId,
     cancellingResponseId,
     actionError,
     clearActionError,
     refreshAgentAuth,
+    refreshCloudflareAuth,
     startNewConversation,
     selectConversation,
     removeConversation,
@@ -63,6 +73,13 @@ export function StudioPage() {
 
   const activeResponseId = activeConversation?.activeResponseId ?? null;
   const effectiveMode = activeConversation?.mode ?? executionMode;
+  const isVideoCategory = activeCategory === "video";
+  const usesCloudflareBadge =
+    effectiveMode === "live" &&
+    !isVideoCategory &&
+    pendingAttachments.length === 0 &&
+    liveProvider !== "fal" &&
+    Boolean(health?.cloudflareConfigured);
 
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
@@ -71,6 +88,7 @@ export function StudioPage() {
         activeConversationId={activeConversation?.id ?? null}
         activeCategory={activeCategory}
         executionMode={effectiveMode}
+        cloudflareConfigured={Boolean(health?.cloudflareConfigured)}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         onNewConversation={(category) => startNewConversation(category)}
@@ -99,17 +117,17 @@ export function StudioPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex shrink-0 items-center gap-2 text-xs">
             {effectiveMode === "demo" ? (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200">
                   <span className="h-1.5 w-1.5 rounded-full bg-indigo-300" />
                   Demo Mode (Simulated)
                 </span>
                 <button
                   type="button"
                   onClick={() => enterLiveMode(activeCategory)}
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-violet-500/40 hover:text-white"
+                  className="whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-violet-500/40 hover:text-white"
                 >
                   Switch to Live Mode
                 </button>
@@ -117,46 +135,58 @@ export function StudioPage() {
             ) : (
               <>
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] ${
                     !health
                       ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                      : !health.falConfigured
-                        ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                        : agentAuth?.authenticated
-                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                          : agentAuth
-                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                            : "border-zinc-700 bg-zinc-900 text-zinc-300"
+                      : usesCloudflareBadge
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : liveProvider === "cloudflare" && !isVideoCategory
+                          ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                          : !health.falConfigured
+                            ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                            : agentAuth?.authenticated
+                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                              : agentAuth
+                                ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                                : "border-zinc-700 bg-zinc-900 text-zinc-300"
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
                       !health
                         ? "bg-rose-400"
-                        : !health.falConfigured
-                          ? "bg-amber-400"
-                          : agentAuth?.authenticated
-                            ? "bg-emerald-400"
-                            : agentAuth
-                              ? "bg-rose-400"
-                              : "bg-zinc-400"
+                        : usesCloudflareBadge
+                          ? "bg-emerald-400"
+                          : liveProvider === "cloudflare" && !isVideoCategory
+                            ? "bg-amber-400"
+                            : !health.falConfigured
+                              ? "bg-amber-400"
+                              : agentAuth?.authenticated
+                                ? "bg-emerald-400"
+                                : agentAuth
+                                  ? "bg-rose-400"
+                                  : "bg-zinc-400"
                     }`}
                   />
                   {!health
                     ? "Offline"
-                    : !health.falConfigured
-                      ? "FAL_KEY Needed"
-                      : agentAuth?.authenticated
-                        ? "fal Agent Connected"
-                        : agentAuth
-                          ? "Agent Auth Blocked"
-                          : "Checking Auth..."}
+                    : usesCloudflareBadge
+                      ? "Cloudflare · flux-1-schnell"
+                      : liveProvider === "cloudflare" && !isVideoCategory
+                        ? "Cloudflare Config Needed"
+                        : !health.falConfigured
+                          ? "FAL_KEY Needed"
+                          : agentAuth?.authenticated
+                            ? "fal Agent Connected"
+                            : agentAuth
+                              ? "Agent Auth Blocked"
+                              : "Checking Auth..."}
                 </span>
                 {health?.demoAvailable ? (
                   <button
                     type="button"
                     onClick={() => enterDemoMode(activeCategory)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
                   >
                     <PlayCircle className="h-3 w-3" />
                     Demo Mode
@@ -215,11 +245,15 @@ export function StudioPage() {
               onCancelResponse={cancelGeneration}
               onReconnectResponse={reconnectStream}
               onRetryTurn={retryTurn}
+              onUseArtifactAsInput={(artifact, fileIndex) => {
+                attachArtifactReference(artifact, fileIndex);
+              }}
             />
           ) : (
             <WelcomeScreen
               activeCategory={activeCategory}
               executionMode={effectiveMode}
+              liveProvider={liveProvider}
               health={health}
               healthError={healthError}
               agentAuth={agentAuth}
@@ -236,6 +270,15 @@ export function StudioPage() {
           onChange={setDraftPrompt}
           aspectRatio={composerAspectRatio}
           onAspectRatioChange={setComposerAspectRatio}
+          executionMode={effectiveMode}
+          liveProvider={liveProvider}
+          onLiveProviderChange={setLiveProvider}
+          cloudflareConfigured={Boolean(health?.cloudflareConfigured)}
+          isVideoCategory={isVideoCategory}
+          attachments={pendingAttachments}
+          isUploadingAttachment={isUploadingAttachment}
+          onAttachFiles={(files) => void attachUploadedFiles(files)}
+          onRemoveAttachment={removePendingAttachment}
           isStreaming={isStreaming}
           canCancel={Boolean(activeResponseId)}
           onSubmit={() => void handleSubmit()}
@@ -257,6 +300,8 @@ export function StudioPage() {
           setComposerAspectRatio(next.defaultAspectRatio);
         }}
         executionMode={effectiveMode}
+        liveProvider={liveProvider}
+        onChangeLiveProvider={setLiveProvider}
         onSwitchMode={(nextMode) => {
           if (nextMode === "demo") {
             enterDemoMode(activeCategory);
@@ -268,6 +313,9 @@ export function StudioPage() {
         agentAuth={agentAuth}
         isCheckingAuth={isCheckingAuth}
         onVerifyAgentAuth={() => void refreshAgentAuth()}
+        cloudflareAuth={cloudflareAuth}
+        isCheckingCloudflareAuth={isCheckingCloudflareAuth}
+        onVerifyCloudflareAuth={() => void refreshCloudflareAuth()}
       />
     </div>
   );

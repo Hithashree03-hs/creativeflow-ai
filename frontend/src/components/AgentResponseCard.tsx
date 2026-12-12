@@ -1,5 +1,5 @@
 import { AlertTriangle, RefreshCw, Sparkles } from "lucide-react";
-import type { AnswerSubmissionInput, ChatMessage } from "../types/chat";
+import type { AnswerSubmissionInput, ChatMessage, NormalizedArtifact } from "../types/chat";
 import { ClarificationCard } from "./ClarificationCard";
 import { GenerationStatus } from "./GenerationStatus";
 import { MediaResultCard } from "./MediaResultCard";
@@ -18,6 +18,7 @@ interface AgentResponseCardProps {
   onCancelResponse: (responseId: string) => Promise<void>;
   onReconnectResponse: (responseId: string) => Promise<void>;
   onRetryTurn: (message: ChatMessage) => Promise<void>;
+  onUseArtifactAsInput?: (artifact: NormalizedArtifact, fileIndex: number) => void;
 }
 
 export function AgentResponseCard({
@@ -30,6 +31,7 @@ export function AgentResponseCard({
   onCancelResponse,
   onReconnectResponse,
   onRetryTurn,
+  onUseArtifactAsInput,
 }: AgentResponseCardProps) {
   const snapshot = message.snapshot;
   const responseId = snapshot?.responseId ?? message.responseId;
@@ -101,6 +103,7 @@ export function AgentResponseCard({
                 conversationId={conversationId}
                 artifact={artifact}
                 onRetryTurn={() => void onRetryTurn(message)}
+                onUseAsInput={onUseArtifactAsInput}
               />
             ))}
           </div>

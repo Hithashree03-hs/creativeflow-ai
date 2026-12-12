@@ -15,3 +15,7 @@ services:
         sync: false
       - key: FAL_KEY
         sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false

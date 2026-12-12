@@ -1221,4 +1221,567 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(resolveMediaUrl("/api/demo/assets/studio-mug")).toBe("/api/demo/assets/studio-mug");
     expect(resolveMediaUrl("https://v3.fal.media/x.png")).toBe("https://v3.fal.media/x.png");
   });
+
+  it("supports Cloudflare Workers AI image generation preview, download, verification, and preserves fal video gating", async () => {
+    const cfConvId = "66666666-6666-4666-8666-666666666666";
+    let cfHealthChecked = false;
+    let promptAttempt = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: false,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (url.endsWith("/api/health/cloudflare")) {
+        cfHealthChecked = true;
+        return jsonResponse({
+          authenticated: true,
+          service: "cloudflare-workers-ai",
+          model: "@cf/black-forest-labs/flux-1-schnell",
+        });
+      }
+
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse(
+          {
+            conversation: {
+              id: cfConvId,
+              mode: "live",
+              provider: "auto",
+              falConversationId: "cf_conv_1",
+              title: "New Creative Session",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+
+      if (url.endsWith(`/api/conversations/${cfConvId}/messages`) && method === "POST") {
+        promptAttempt += 1;
+        if (promptAttempt === 1) {
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: cfConvId,
+                  falConversationId: "cf_conv_1",
+                  title: "Cyberpunk lizard",
+                  userMessage: {
+                    id: "u_cf_1",
+                    role: "user",
+                    text: "A cyberpunk lizard",
+                    createdAt: new Date().toISOString(),
+                  },
+                  assistantMessageId: "ast_cf_1",
+                },
+              },
+              {
+                event: "done",
+                data: {
+                  assistantMessageId: "ast_cf_1",
+                  snapshot: {
+                    responseId: "cf_resp_1",
+                    conversationId: cfConvId,
+                    falConversationId: "cf_conv_1",
+                    status: "failed",
+                    phase: "finished",
+                    sequenceNumber: 2,
+                    outputText: "",
+                    planSummary: null,
+                    operations: [],
+                    activities: [],
+                    artifacts: [],
+                    finalArtifactIds: [],
+                    pendingInputs: [],
+                    error: {
+                      code: "CLOUDFLARE_RATE_LIMITED",
+                      message:
+                        "Cloudflare Workers AI rate limit or daily free allowance (10,000 neurons/day) reached (HTTP 429).",
+                    },
+                    provider: "cloudflare",
+                    isDemo: false,
+                    stopped: true,
+                    terminal: true,
+                  },
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: cfConvId,
+                falConversationId: "cf_conv_1",
+                title: "Cyberpunk lizard",
+                userMessage: {
+                  id: "u_cf_2",
+                  role: "user",
+                  text: "A cyberpunk lizard",
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: "ast_cf_2",
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "ast_cf_2",
+                snapshot: {
+                  responseId: "cf_resp_2",
+                  conversationId: cfConvId,
+                  falConversationId: "cf_conv_1",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 3,
+                  outputText:
+                    "Generated image using Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).",
+                  planSummary: null,
+                  operations: [
+                    {
+                      id: "cf_op_2",
+                      kind: "cloudflare.image_generation",
+                      name: "@cf/black-forest-labs/flux-1-schnell",
+                      status: "completed",
+                      artifactIds: ["cf_art_1"],
+                      error: null,
+                    },
+                  ],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "cf_art_1",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "@cf/black-forest-labs/flux-1-schnell",
+                      isDemoSample: false,
+                      files: [
+                        {
+                          role: "primary",
+                          url: `/api/media/assets/${cfConvId}/cf_art_1/0`,
+                          mimeType: "image/jpeg",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["cf_art_1"],
+                  pendingInputs: [],
+                  error: null,
+                  provider: "cloudflare",
+                  isDemo: false,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    expect(await screen.findByText("Cloudflare · flux-1-schnell")).toBeInTheDocument();
+    expect(
+      screen.getByText("Cloudflare Workers AI Ready (@cf/black-forest-labs/flux-1-schnell)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("FAL_KEY is not configured yet")).not.toBeInTheDocument();
+
+    // Verify Cloudflare token check works from Settings modal
+    fireEvent.click(screen.getByText("Settings"));
+    fireEvent.click(screen.getByRole("button", { name: /Verify Cloudflare/i }));
+    await waitFor(() => {
+      expect(cfHealthChecked).toBe(true);
+    });
+    expect(
+      await screen.findByText(
+        "Cloudflare Workers AI verified (@cf/black-forest-labs/flux-1-schnell)",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Done"));
+
+    // Switching to Video Studio warns that video requires FAL_KEY (no Cloudflare video fallback)
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    expect(await screen.findByText("Video generation requires FAL_KEY")).toBeInTheDocument();
+
+    // Switch back to Image Studio, submit prompt -> failed Cloudflare error stays in Live mode without Demo fallback
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "A cyberpunk lizard" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+
+    expect(
+      await screen.findByText(
+        "Cloudflare Workers AI rate limit or daily free allowance (10,000 neurons/day) reached (HTTP 429).",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Demo Mode (Simulated)")).not.toBeInTheDocument();
+
+    // Manual Retry completes and renders real Cloudflare image preview + download link
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    expect(
+      await screen.findByText(
+        "Generated image using Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).",
+      ),
+    ).toBeInTheDocument();
+
+    const img = screen.getByAltText("@cf/black-forest-labs/flux-1-schnell") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe(`/api/media/assets/${cfConvId}/cf_art_1/0`);
+    expect(screen.getByRole("link", { name: /Download/i })).toHaveAttribute(
+      "href",
+      `/api/media/download?conversationId=${cfConvId}&artifactId=cf_art_1&fileIndex=0`,
+    );
+  });
+
+  it("supports uploading reference images and reusing generated artifacts for image/video editing", async () => {
+    const convId = "77777777-7777-4777-8777-777777777777";
+    const sentPayloads: Array<{ prompt: string; attachments?: unknown[] }> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse(
+          {
+            conversation: {
+              id: convId,
+              mode: "live",
+              falConversationId: "fal_conv_edit",
+              title: "New Creative Session",
+              categoryHint: "general",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.includes(`/api/media/upload?conversationId=${convId}`) && method === "POST") {
+        return jsonResponse(
+          {
+            attachment: {
+              id: "upl_img_1",
+              kind: "upload",
+              mediaType: "image",
+              mimeType: "image/png",
+              label: "sketch.png",
+              previewUrl: `/api/media/uploads/${convId}/upl_img_1`,
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as {
+          prompt: string;
+          attachments?: unknown[];
+        };
+        sentPayloads.push(body);
+        const turn = sentPayloads.length;
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: convId,
+                falConversationId: "fal_conv_edit",
+                title: "Edit Studio",
+                userMessage: {
+                  id: `u_edit_${turn}`,
+                  role: "user",
+                  text: body.prompt,
+                  createdAt: new Date().toISOString(),
+                  attachments:
+                    turn === 1
+                      ? [
+                          {
+                            id: "upl_img_1",
+                            kind: "upload",
+                            mediaType: "image",
+                            mimeType: "image/png",
+                            label: "sketch.png",
+                            previewUrl: `/api/media/uploads/${convId}/upl_img_1`,
+                          },
+                        ]
+                      : [
+                          {
+                            id: "art_edit_1",
+                            kind: "artifact",
+                            mediaType: "image",
+                            mimeType: "image/png",
+                            label: "fal-ai/flux-kontext",
+                            previewUrl: "https://v3.fal.media/files/edited/mug.png",
+                            fileIndex: 0,
+                          },
+                        ],
+                },
+                assistantMessageId: `ast_edit_${turn}`,
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: `ast_edit_${turn}`,
+                snapshot: {
+                  responseId: `resp_edit_${turn}`,
+                  conversationId: convId,
+                  falConversationId: "fal_conv_edit",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText:
+                    turn === 1 ? "Styled uploaded sketch." : "Animated generated image.",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: turn === 1 ? "art_edit_1" : "art_edit_2",
+                      kind: "media",
+                      mediaType: turn === 1 ? "image" : "video",
+                      producedBy: turn === 1 ? "fal-ai/flux-kontext" : "fal-ai/kling-video",
+                      files: [
+                        {
+                          role: "primary",
+                          url:
+                            turn === 1
+                              ? "https://v3.fal.media/files/edited/mug.png"
+                              : "https://v3.fal.media/files/edited/mug.mp4",
+                          mimeType: turn === 1 ? "image/png" : "video/mp4",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: [turn === 1 ? "art_edit_1" : "art_edit_2"],
+                  pendingInputs: [],
+                  error: null,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    // Upload image via file input
+    const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "sketch.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    expect(await screen.findByText("sketch.png")).toBeInTheDocument();
+    expect(screen.getByText("Edit: fal Agent SDK")).toBeInTheDocument();
+
+    // Send edit prompt with uploaded image
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Turn this sketch into a photorealistic ceramic mug" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+
+    expect(await screen.findByText("Styled uploaded sketch.")).toBeInTheDocument();
+    expect(sentPayloads[0]).toMatchObject({
+      prompt: "Turn this sketch into a photorealistic ceramic mug",
+      attachments: [{ kind: "upload", id: "upl_img_1" }],
+    });
+
+    // Click "Edit / Animate" on generated image artifact to attach it to Turn 2
+    fireEvent.click(screen.getByRole("button", { name: /Edit \/ Animate/i }));
+    expect(await screen.findByText("Generated reference")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Animate this mug with rising steam" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+
+    expect(await screen.findByText("Animated generated image.")).toBeInTheDocument();
+    expect(sentPayloads[1]).toMatchObject({
+      prompt: "Animate this mug with rising steam",
+      attachments: [{ kind: "artifact", id: "art_edit_1", fileIndex: 0 }],
+    });
+  });
+
+  it("sends provider=auto when switching back from fal and shows accurate Cloudflare follow-up guidance", async () => {
+    const convId = "88888888-8888-4888-8888-888888888888";
+    const sentProviders: Array<string | undefined> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { provider?: string };
+        return jsonResponse(
+          {
+            conversation: {
+              id: convId,
+              mode: "live",
+              provider: body.provider ?? "auto",
+              falConversationId: "fal_conv_switch",
+              title: "New Creative Session",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { prompt: string; provider?: string };
+        sentProviders.push(body.provider);
+        const turn = sentProviders.length;
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: convId,
+                falConversationId: "fal_conv_switch",
+                title: "Provider Switch",
+                userMessage: {
+                  id: `u_sw_${turn}`,
+                  role: "user",
+                  text: body.prompt,
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: `ast_sw_${turn}`,
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: `ast_sw_${turn}`,
+                snapshot: {
+                  responseId: `resp_sw_${turn}`,
+                  conversationId: convId,
+                  falConversationId: "fal_conv_switch",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: `Turn ${turn} generated.`,
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [],
+                  finalArtifactIds: [],
+                  pendingInputs: [],
+                  error: null,
+                  provider: body.provider === "fal" ? "fal" : "cloudflare",
+                  isDemo: false,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    const providerSelect = (await screen.findByLabelText(
+      "Image generation provider",
+    )) as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: "fal" } });
+
+    const input = screen.getByLabelText("Creative prompt") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Turn 1 via fal" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Turn 1 generated.")).toBeInTheDocument();
+
+    fireEvent.change(providerSelect, { target: { value: "auto" } });
+    expect(input.placeholder).toContain("Describe a new image for Cloudflare");
+
+    fireEvent.change(input, { target: { value: "Turn 2 back to auto" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Turn 2 generated.")).toBeInTheDocument();
+
+    expect(sentProviders).toEqual(["fal", "auto"]);
+  });
 });

@@ -1,5 +1,9 @@
 export type ExecutionMode = "live" | "demo";
 
+export type LiveProvider = "auto" | "cloudflare" | "fal";
+
+export type ActiveServiceProvider = "cloudflare" | "fal" | "demo";
+
 export type NormalizedStatus =
   | "queued"
   | "in_progress"
@@ -121,11 +125,48 @@ export interface NormalizedAgentSnapshot {
   };
   error: { code: string; message: string } | null;
   isDemo?: boolean;
+  provider?: ActiveServiceProvider;
   stopped: boolean;
   terminal: boolean;
 }
 
 export type ConversationCategoryHint = "image" | "video" | "general";
+
+export interface MessageAttachment {
+  id: string;
+  kind: "upload" | "artifact";
+  mediaType: "image" | "video";
+  mimeType: string;
+  label: string;
+  previewUrl: string;
+  fileIndex?: number;
+}
+
+export interface UploadedMediaRecord {
+  id: string;
+  conversationId: string;
+  mediaType: "image" | "video";
+  mimeType: string;
+  filename: string;
+  sizeBytes: number;
+  buffer: Buffer;
+  previewUrl: string;
+  falStorageUrl?: string;
+  createdAt: string;
+}
+
+export interface ResolvedTurnAttachment {
+  kind: "upload" | "artifact";
+  mediaType: "image" | "video";
+  mimeType: string;
+  label: string;
+  artifactId?: string;
+  fileIndex?: number;
+  uploadId?: string;
+  buffer?: Buffer;
+  falStorageUrl?: string;
+  onFalStorageUrl?: (url: string) => void;
+}
 
 export interface ChatMessageRecord {
   id: string;
@@ -133,6 +174,7 @@ export interface ChatMessageRecord {
   text: string;
   createdAt: string;
   aspectRatio?: AspectRatioPreference;
+  attachments?: MessageAttachment[];
   responseId?: string;
   snapshot?: NormalizedAgentSnapshot;
 }
@@ -140,6 +182,7 @@ export interface ChatMessageRecord {
 export interface ConversationRecord {
   id: string;
   mode: ExecutionMode;
+  provider?: LiveProvider;
   falConversationId: string | null;
   title: string;
   categoryHint: ConversationCategoryHint;
@@ -152,6 +195,7 @@ export interface ConversationRecord {
 export interface ConversationSummary {
   id: string;
   mode: ExecutionMode;
+  provider?: LiveProvider;
   falConversationId: string | null;
   title: string;
   categoryHint: ConversationCategoryHint;

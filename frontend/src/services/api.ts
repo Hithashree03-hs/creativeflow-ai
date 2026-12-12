@@ -2,12 +2,15 @@ import type {
   AgentAuthStatus,
   AnswerSubmissionInput,
   AspectRatioPreference,
+  AttachmentRef,
   CategoryFilter,
   ChatMessage,
   ConversationDetail,
   ConversationSummary,
   ExecutionMode,
   HealthStatus,
+  LiveProvider,
+  MessageAttachment,
   NormalizedAgentSnapshot,
 } from "../types/chat";
 
@@ -83,6 +86,21 @@ export async function fetchAgentAuthStatus(signal?: AbortSignal): Promise<AgentA
   }
 }
 
+export async function fetchCloudflareAuthStatus(signal?: AbortSignal): Promise<AgentAuthStatus> {
+  const response = await fetch(`${API_BASE}/health/cloudflare`, { signal });
+  try {
+    return (await response.json()) as AgentAuthStatus;
+  } catch {
+    return {
+      authenticated: false,
+      error: {
+        code: `HTTP_${response.status}`,
+        message: `Cloudflare Workers AI check failed with status ${response.status}.`,
+      },
+    };
+  }
+}
+
 export async function listConversations(signal?: AbortSignal): Promise<ConversationSummary[]> {
   const response = await fetch(`${API_BASE}/conversations`, { signal });
   if (!response.ok) {
@@ -93,7 +111,12 @@ export async function listConversations(signal?: AbortSignal): Promise<Conversat
 }
 
 export async function createConversation(
-  input: { title?: string; categoryHint?: CategoryFilter; mode?: ExecutionMode } = {},
+  input: {
+    title?: string;
+    categoryHint?: CategoryFilter;
+    mode?: ExecutionMode;
+    provider?: LiveProvider;
+  } = {},
   signal?: AbortSignal,
 ): Promise<ConversationDetail> {
   const response = await fetch(`${API_BASE}/conversations`, {
@@ -160,6 +183,30 @@ export function getMediaDownloadUrl(
     fileIndex: String(fileIndex),
   });
   return `${API_BASE}/media/download?${params.toString()}`;
+}
+
+export async function uploadMediaAttachment(
+  conversationId: string,
+  file: File,
+  signal?: AbortSignal,
+): Promise<MessageAttachment> {
+  const params = new URLSearchParams({ conversationId });
+  const response = await fetch(`${API_BASE}/media/upload?${params.toString()}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": file.type || "application/octet-stream",
+      "X-Filename": encodeURIComponent(file.name || "upload"),
+    },
+    body: file,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  const data = (await response.json()) as { attachment: MessageAttachment };
+  return data.attachment;
 }
 
 export type SseConversationPayload = {
@@ -271,6 +318,8 @@ export async function sendMessageStream(
     aspectRatio?: AspectRatioPreference;
     askWhenAmbiguous?: boolean;
     reviewBeforeGenerating?: boolean;
+    provider?: LiveProvider;
+    attachments?: AttachmentRef[];
     idempotencyKey?: string;
   },
   handlers: SseStreamHandlers,

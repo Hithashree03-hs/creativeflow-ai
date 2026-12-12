@@ -5,12 +5,14 @@ import {
   createConversation,
   deleteConversation,
   fetchAgentAuthStatus,
+  fetchCloudflareAuthStatus,
   fetchHealth,
   getConversation,
   listConversations,
   reconnectResponseStream,
   sendMessageStream,
   submitAnswerStream,
+  uploadMediaAttachment,
   type SseStreamHandlers,
 } from "../services/api";
 import type {
@@ -23,7 +25,10 @@ import type {
   ConversationSummary,
   ExecutionMode,
   HealthStatus,
+  LiveProvider,
+  MessageAttachment,
   NormalizedAgentSnapshot,
+  NormalizedArtifact,
   StudioSettings,
 } from "../types/chat";
 
@@ -67,13 +72,18 @@ export function useCreativeChat() {
   const [healthError, setHealthError] = useState<string | null>(null);
   const [agentAuth, setAgentAuth] = useState<AgentAuthStatus | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(false);
+  const [cloudflareAuth, setCloudflareAuth] = useState<AgentAuthStatus | null>(null);
+  const [isCheckingCloudflareAuth, setIsCheckingCloudflareAuth] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversation, setActiveConversation] = useState<ConversationDetail | null>(null);
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>("general");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>("live");
+  const [liveProvider, setLiveProvider] = useState<LiveProvider>("auto");
   const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingConversation, setIsLoadingConversation] = useState(false);
+  const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<MessageAttachment[]>([]);
   const [submittingInputId, setSubmittingInputId] = useState<string | null>(null);
   const [cancellingResponseId, setCancellingResponseId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -98,6 +108,27 @@ export function useCreativeChat() {
     }
   }, []);
 
+  const refreshCloudflareAuth = useCallback(async () => {
+    setIsCheckingCloudflareAuth(true);
+    try {
+      const authStatus = await fetchCloudflareAuthStatus();
+      setCloudflareAuth(authStatus);
+    } catch (err) {
+      setCloudflareAuth({
+        authenticated: false,
+        error: {
+          code: "CLOUDFLARE_CHECK_FAILED",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to verify Cloudflare Workers AI credentials.",
+        },
+      });
+    } finally {
+      setIsCheckingCloudflareAuth(false);
+    }
+  }, []);
+
   const refreshHealth = useCallback(async () => {
     try {
       const data = await fetchHealth();
@@ -108,9 +139,13 @@ export function useCreativeChat() {
       } else {
         setAgentAuth(null);
       }
+      if (!data.cloudflareConfigured) {
+        setCloudflareAuth(null);
+      }
     } catch (err) {
       setHealthError(err instanceof Error ? err.message : "Backend unavailable");
       setAgentAuth(null);
+      setCloudflareAuth(null);
     }
   }, [refreshAgentAuth]);
 
@@ -134,6 +169,7 @@ export function useCreativeChat() {
           setActiveConversation(detail);
           setActiveCategory(detail.categoryHint);
           setExecutionMode(detail.mode ?? "live");
+          setLiveProvider(detail.provider ?? "auto");
         })
         .catch(() => {
           saveActiveConversationId(null);
@@ -195,6 +231,7 @@ export function useCreativeChat() {
       tempUserId: string,
       tempAssistantId: string,
       originalPrompt: string,
+      originalAttachments?: MessageAttachment[],
     ): SseStreamHandlers => {
       let currentAssistantId = tempAssistantId;
 
@@ -241,6 +278,7 @@ export function useCreativeChat() {
                         code: payload.code ?? "STREAM_ERROR",
                         message: payload.message ?? "Generation stream encountered an error.",
                         retryPrompt: originalPrompt,
+                        retryAttachments: originalAttachments,
                       },
                     }
                   : m,
@@ -263,6 +301,7 @@ export function useCreativeChat() {
       }
       setActiveCategory(category);
       setActiveConversation(null);
+      setPendingAttachments([]);
       saveActiveConversationId(null);
     },
     [],
@@ -277,6 +316,7 @@ export function useCreativeChat() {
       setActiveCategory(category);
     }
     setActiveConversation(null);
+    setPendingAttachments([]);
     saveActiveConversationId(null);
   }, []);
 
@@ -290,6 +330,7 @@ export function useCreativeChat() {
         setActiveCategory(category);
       }
       setActiveConversation(null);
+      setPendingAttachments([]);
       saveActiveConversationId(null);
       void refreshHealth();
     },
@@ -307,6 +348,8 @@ export function useCreativeChat() {
         setActiveConversation(detail);
         setActiveCategory(detail.categoryHint);
         setExecutionMode(detail.mode ?? "live");
+        setLiveProvider(detail.provider ?? "auto");
+        setPendingAttachments([]);
         saveActiveConversationId(detail.id);
       } catch (err) {
         setActionError(
@@ -341,14 +384,133 @@ export function useCreativeChat() {
     [],
   );
 
+  const attachUploadedFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const fileArray = Array.from(files);
+      if (fileArray.length === 0 || isStreaming || isUploadingAttachment) return;
+      if (pendingAttachments.length >= 4) {
+        setActionError("You can attach up to 4 reference images or videos per prompt.");
+        return;
+      }
+
+      setActionError(null);
+      let targetConversation = activeConversation;
+      if (!targetConversation) {
+        try {
+          targetConversation = await createConversation({
+            categoryHint: activeCategory,
+            mode: executionMode,
+            ...(executionMode === "live" && liveProvider !== "auto"
+              ? { provider: liveProvider }
+              : {}),
+          });
+          setActiveConversation(targetConversation);
+          setExecutionMode(targetConversation.mode ?? executionMode);
+          saveActiveConversationId(targetConversation.id);
+        } catch (err) {
+          setActionError(
+            err instanceof Error
+              ? err.message
+              : "Could not start a conversation for media upload.",
+          );
+          return;
+        }
+      }
+
+      setIsUploadingAttachment(true);
+      try {
+        const remainingSlots = Math.max(0, 4 - pendingAttachments.length);
+        const uploadedList: MessageAttachment[] = [];
+        for (const file of fileArray.slice(0, remainingSlots)) {
+          const uploaded = await uploadMediaAttachment(targetConversation.id, file);
+          uploadedList.push(uploaded);
+        }
+        if (uploadedList.length > 0) {
+          setPendingAttachments((prev) => [...prev, ...uploadedList].slice(0, 4));
+        }
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : "Failed to upload reference image or video.",
+        );
+      } finally {
+        setIsUploadingAttachment(false);
+      }
+    },
+    [
+      activeCategory,
+      activeConversation,
+      executionMode,
+      isStreaming,
+      isUploadingAttachment,
+      liveProvider,
+      pendingAttachments.length,
+    ],
+  );
+
+  const attachArtifactReference = useCallback(
+    (artifact: NormalizedArtifact, fileIndex = 0) => {
+      const file = artifact.files[fileIndex];
+      if (!file) return;
+      const mediaType: "image" | "video" | null =
+        artifact.mediaType === "video" || file.mimeType.startsWith("video/")
+          ? "video"
+          : artifact.mediaType === "image" || file.mimeType.startsWith("image/")
+            ? "image"
+            : null;
+      if (!mediaType) return;
+
+      setActionError(null);
+      setPendingAttachments((prev) => {
+        if (prev.length >= 4) {
+          setActionError("You can attach up to 4 reference images or videos per prompt.");
+          return prev;
+        }
+        if (
+          prev.some(
+            (item) =>
+              item.kind === "artifact" &&
+              item.id === artifact.id &&
+              (item.fileIndex ?? 0) === fileIndex,
+          )
+        ) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            id: artifact.id,
+            kind: "artifact",
+            mediaType,
+            mimeType: file.mimeType,
+            label: artifact.producedBy || (mediaType === "video" ? "Generated video" : "Generated image"),
+            previewUrl: file.url,
+            fileIndex,
+          },
+        ];
+      });
+    },
+    [],
+  );
+
+  const removePendingAttachment = useCallback((attachmentId: string, fileIndex?: number) => {
+    setPendingAttachments((prev) =>
+      prev.filter(
+        (item) =>
+          !(item.id === attachmentId && (fileIndex === undefined || item.fileIndex === fileIndex)),
+      ),
+    );
+  }, []);
+
   const sendPrompt = useCallback(
     async (
       promptText: string,
       overrideAspectRatio?: "auto" | AspectRatioPreference,
+      overrideAttachments?: MessageAttachment[],
     ): Promise<boolean> => {
       const trimmed = promptText.trim();
       if (!trimmed || isStreaming) return false;
 
+      const activeAttachments = overrideAttachments ?? pendingAttachments;
       setActionError(null);
       const selectedRatio = overrideAspectRatio ?? settings.defaultAspectRatio;
       const aspectRatio = selectedRatio === "auto" ? undefined : selectedRatio;
@@ -359,6 +521,9 @@ export function useCreativeChat() {
           targetConversation = await createConversation({
             categoryHint: activeCategory,
             mode: executionMode,
+            ...(executionMode === "live" && liveProvider !== "auto"
+              ? { provider: liveProvider }
+              : {}),
           });
           setActiveConversation(targetConversation);
           setExecutionMode(targetConversation.mode ?? executionMode);
@@ -373,6 +538,10 @@ export function useCreativeChat() {
         }
       }
 
+      if (!overrideAttachments && activeAttachments.length > 0) {
+        setPendingAttachments([]);
+      }
+
       const conversationId = targetConversation.id;
       const tempUserId = createClientId("user");
       const tempAssistantId = createClientId("assistant");
@@ -384,6 +553,7 @@ export function useCreativeChat() {
         text: trimmed,
         createdAt: now,
         aspectRatio,
+        ...(activeAttachments.length > 0 ? { attachments: activeAttachments } : {}),
       };
       const optimisticAssistant: ChatMessage = {
         id: tempAssistantId,
@@ -413,8 +583,24 @@ export function useCreativeChat() {
             aspectRatio,
             askWhenAmbiguous: settings.askWhenAmbiguous,
             reviewBeforeGenerating: settings.reviewBeforeGenerating,
+            ...(targetConversation.mode !== "demo" ? { provider: liveProvider } : {}),
+            ...(activeAttachments.length > 0
+              ? {
+                  attachments: activeAttachments.map((item) => ({
+                    kind: item.kind,
+                    id: item.id,
+                    ...(item.fileIndex !== undefined ? { fileIndex: item.fileIndex } : {}),
+                  })),
+                }
+              : {}),
           },
-          buildStreamHandlers(conversationId, tempUserId, tempAssistantId, trimmed),
+          buildStreamHandlers(
+            conversationId,
+            tempUserId,
+            tempAssistantId,
+            trimmed,
+            activeAttachments.length > 0 ? activeAttachments : undefined,
+          ),
           controller.signal,
         );
       } catch (err) {
@@ -448,6 +634,9 @@ export function useCreativeChat() {
                       code,
                       message,
                       retryPrompt: trimmed,
+                      ...(activeAttachments.length > 0
+                        ? { retryAttachments: activeAttachments }
+                        : {}),
                     },
                   }
                 : m,
@@ -469,6 +658,8 @@ export function useCreativeChat() {
       buildStreamHandlers,
       executionMode,
       isStreaming,
+      liveProvider,
+      pendingAttachments,
       refreshConversations,
       settings.askWhenAmbiguous,
       settings.defaultAspectRatio,
@@ -682,16 +873,18 @@ export function useCreativeChat() {
 
       const idx = activeConversation.messages.findIndex((m) => m.id === assistantMessage.id);
       let promptToRetry = assistantMessage.clientError?.retryPrompt;
-      if (!promptToRetry && idx > 0) {
+      let attachmentsToRetry = assistantMessage.clientError?.retryAttachments;
+      if ((!promptToRetry || !attachmentsToRetry) && idx > 0) {
         for (let i = idx - 1; i >= 0; i -= 1) {
           if (activeConversation.messages[i].role === "user") {
-            promptToRetry = activeConversation.messages[i].text;
+            promptToRetry = promptToRetry ?? activeConversation.messages[i].text;
+            attachmentsToRetry = attachmentsToRetry ?? activeConversation.messages[i].attachments;
             break;
           }
         }
       }
       if (!promptToRetry) return;
-      await sendPrompt(promptToRetry);
+      await sendPrompt(promptToRetry, undefined, attachmentsToRetry);
     },
     [activeConversation, isStreaming, sendPrompt],
   );
@@ -701,23 +894,33 @@ export function useCreativeChat() {
     healthError,
     agentAuth,
     isCheckingAuth,
+    cloudflareAuth,
+    isCheckingCloudflareAuth,
     conversations,
     activeConversation,
     activeCategory,
     setActiveCategory,
     executionMode,
+    liveProvider,
+    setLiveProvider,
     enterDemoMode,
     enterLiveMode,
     settings,
     setSettings,
     isStreaming,
     isLoadingConversation,
+    isUploadingAttachment,
+    pendingAttachments,
+    attachUploadedFiles,
+    attachArtifactReference,
+    removePendingAttachment,
     submittingInputId,
     cancellingResponseId,
     actionError,
     clearActionError: () => setActionError(null),
     refreshHealth,
     refreshAgentAuth,
+    refreshCloudflareAuth,
     startNewConversation,
     selectConversation,
     removeConversation,

@@ -8,10 +8,12 @@ import {
   type AgentAnswer,
   type AgentArtifact,
   type AgentClient,
+  type AgentInputContent,
   type AgentInputRequest,
   type AgentOperation,
   type AgentRequest,
   type AgentResponseView,
+  type FalClient,
 } from "@fal-ai/client";
 import { env } from "../config/env.js";
 import { HttpError } from "../middleware/errorHandler.js";
@@ -23,6 +25,7 @@ import type {
   NormalizedArtifact,
   NormalizedInputRequest,
   NormalizedOperation,
+  ResolvedTurnAttachment,
 } from "../types/agent.js";
 
 export type {
@@ -35,10 +38,10 @@ export type {
   AgentRequest,
 };
 
-let cachedAgentClient: AgentClient | null = null;
+let cachedFalClient: FalClient | null = null;
 let cachedCredentialKey: string | undefined;
 
-export function getFalAgentClientForKey(key: string | undefined): AgentClient {
+export function getFalClientForKey(key: string | undefined): FalClient {
   if (!key) {
     throw new HttpError(
       503,
@@ -47,16 +50,19 @@ export function getFalAgentClientForKey(key: string | undefined): AgentClient {
     );
   }
 
-  if (!cachedAgentClient || cachedCredentialKey !== key) {
-    const client = createFalClient({
+  if (!cachedFalClient || cachedCredentialKey !== key) {
+    cachedFalClient = createFalClient({
       credentials: key,
       retry: { maxRetries: 3 },
     });
-    cachedAgentClient = client.agent;
     cachedCredentialKey = key;
   }
 
-  return cachedAgentClient;
+  return cachedFalClient;
+}
+
+export function getFalAgentClientForKey(key: string | undefined): AgentClient {
+  return getFalClientForKey(key).agent;
 }
 
 /**
@@ -65,6 +71,13 @@ export function getFalAgentClientForKey(key: string | undefined): AgentClient {
  */
 export function getFalAgentClient(): AgentClient {
   return getFalAgentClientForKey(env.falKey);
+}
+
+export type StorageUploadFn = (file: Blob) => Promise<string>;
+
+export function getFalStorageUpload(): StorageUploadFn {
+  const client = getFalClientForKey(env.falKey);
+  return (file: Blob) => client.storage.upload(file);
 }
 
 export function normalizeArtifact(artifact: AgentArtifact): NormalizedArtifact {
@@ -214,14 +227,22 @@ export function toSdkAnswer(input: AnswerSubmissionInput): AgentAnswer {
 }
 
 export function sanitizeErrorMessage(message: string): string {
-  // Only redact credential-shaped tokens (colon-separated key:secret or 16+ char tokens),
-  // avoiding false positives on normal English phrases like "key requires" or "key to".
+  // Only redact credential-shaped tokens (colon-separated key:secret or 16+ char tokens for Key,
+  // or 6+ char bearer tokens), avoiding false positives on normal English phrases like "key requires" or "key to".
   let safe = message.replace(
     /\b(Key|Bearer)\s+(?=[A-Za-z0-9._-]+:[A-Za-z0-9._-]+|[A-Za-z0-9:._-]{16,})[A-Za-z0-9:._-]+/gi,
     "$1 [REDACTED]",
   );
+  safe = safe.replace(/\bBearer\s+[A-Za-z0-9:._-]{6,}/gi, "Bearer [REDACTED]");
+  safe = safe.replace(/(\/accounts\/)([^/\s?#]+)(\/ai\/)/gi, "$1[REDACTED]$3");
   if (env.falKey) {
     safe = safe.replaceAll(env.falKey, "[REDACTED]");
+  }
+  if (env.cloudflareApiToken) {
+    safe = safe.replaceAll(env.cloudflareApiToken, "[REDACTED]");
+  }
+  if (env.cloudflareAccountId) {
+    safe = safe.replaceAll(env.cloudflareAccountId, "[REDACTED]");
   }
   return safe;
 }
@@ -311,7 +332,9 @@ export function mapSdkError(err: unknown): {
         lower.includes("balance") ||
         lower.includes("exhausted") ||
         lower.includes("billing") ||
-        lower.includes("locked")
+        lower.includes("locked") ||
+        lower.includes("insufficient") ||
+        lower.includes("payment")
       ) {
         return {
           statusCode: 403,
@@ -416,6 +439,7 @@ export interface CreateTurnParams {
   aspectRatio?: AspectRatioPreference;
   askWhenAmbiguous?: boolean;
   reviewBeforeGenerating?: boolean;
+  attachments?: ResolvedTurnAttachment[];
   idempotencyKey?: string;
   signal?: AbortSignal;
 }
@@ -454,6 +478,7 @@ export interface FalAgentService {
 
 export function createFalAgentService(
   clientProvider: () => AgentClient = getFalAgentClient,
+  storageUploadProvider: () => StorageUploadFn = getFalStorageUpload,
 ): FalAgentService {
   return {
     async verifyAuth(signal?: AbortSignal): Promise<{ authenticated: true }> {
@@ -496,8 +521,63 @@ export function createFalAgentService(
         };
       }
 
+      let requestInput: AgentRequest["input"] = params.prompt;
+      if (params.attachments && params.attachments.length > 0) {
+        const contentItems: AgentInputContent[] = [];
+        for (const attachment of params.attachments) {
+          if (attachment.kind === "artifact" && attachment.artifactId && !attachment.buffer) {
+            contentItems.push({
+              type: "fal.input_artifact",
+              artifact_id: attachment.artifactId,
+              revision: 1,
+            });
+            continue;
+          }
+
+          let mediaUrl = attachment.falStorageUrl;
+          if (!mediaUrl) {
+            if (!attachment.buffer) {
+              throw new HttpError(
+                400,
+                "INVALID_ATTACHMENT",
+                "Attached file payload is unavailable.",
+              );
+            }
+            const uploadFn = storageUploadProvider();
+            const blobBytes = new Uint8Array(attachment.buffer);
+            mediaUrl = await uploadFn(new Blob([blobBytes], { type: attachment.mimeType }));
+            attachment.onFalStorageUrl?.(mediaUrl);
+          }
+
+          if (attachment.mediaType === "image") {
+            contentItems.push({
+              type: "input_image",
+              image_url: mediaUrl,
+            });
+          } else {
+            contentItems.push({
+              type: "input_file",
+              file_url: mediaUrl,
+              mime_type: attachment.mimeType,
+            });
+          }
+        }
+
+        contentItems.push({
+          type: "input_text",
+          text: params.prompt,
+        });
+
+        requestInput = [
+          {
+            role: "user",
+            content: contentItems,
+          },
+        ];
+      }
+
       const request: AgentRequest = {
-        input: params.prompt,
+        input: requestInput,
         conversation: params.falConversationId,
         ...(Object.keys(falConfig).length > 0 ? { fal: falConfig } : {}),
       };

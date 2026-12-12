@@ -16,12 +16,12 @@ CreativeFlow AI is a conversational creative studio that lets creators describe 
 
 ## Version 1 Scope & Prioritization
 To deliver a reliable working product rather than an over-scoped prototype, V1 strictly prioritizes the end-to-end creative loop:
-- **Included in V1:** Responsive dark-first chat workspace; real `@fal-ai/client` Agent SDK execution; image and video generation; SSE progress streaming with keepalive; interactive clarification and approval handling; multi-turn conversation continuity; secure session-verified media downloads; cancellation, error reporting, and retry controls.
-- **Deferred to V2:** File/reference URL uploads, user accounts/auth, cloud conversation persistence, explicit model comparison, saved creative skills, audio/3D viewers, and billing/cost dashboards.
+- **Included in V1:** Responsive dark-first chat workspace; real `@fal-ai/client` Agent SDK execution (`input_image`, `input_file`, `fal.input_artifact`, `storage.upload`); Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`) free-tier image provider; image and video generation plus editing using uploaded or previously generated media; SSE progress streaming with keepalive; interactive clarification and approval handling; multi-turn conversation continuity; secure session-verified media uploads & downloads; explicit Demo Mode; cancellation, error reporting, and retry controls.
+- **Deferred to V2:** External reference URL attachments, user accounts/auth, cloud conversation persistence, explicit model comparison, saved creative skills, audio/3D viewers, and billing/cost dashboards.
 
 ## Technical Architecture
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS, and Lucide icons. A custom `useCreativeChat` hook consumes POST/GET Server-Sent Events (`text/event-stream`) using `fetch` stream parsing and replaces turn state on each complete snapshot emitted by the backend.
-- **Backend:** Express and TypeScript wrapping `@fal-ai/client@1.11.0-alpha.4`. All fal credentials (`FAL_KEY`) remain strictly on the server. State is isolated behind a `ConversationStore` interface (in-memory for V1, swappable to PostgreSQL/Redis in V2).
+- **Backend:** Express and TypeScript wrapping `@fal-ai/client@1.11.0-alpha.4` alongside `CloudflareImageService` (`@cf/black-forest-labs/flux-1-schnell`). All credentials (`FAL_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`) remain strictly on the server. State is isolated behind a `ConversationStore` interface (in-memory for V1, swappable to PostgreSQL/Redis in V2).
 - **Secure Media Downloads:** Because browsers ignore `download` attributes on cross-origin CDN links, `/api/media/download` looks up artifacts strictly by `{ conversationId, artifactId, fileIndex }` in the active session, validates HTTPS/allowed fal hosts, refreshes expiring URLs via `agent.artifacts.retrieve`, and streams assets with attachment headers.
 
 ## Key Engineering Trade-Offs

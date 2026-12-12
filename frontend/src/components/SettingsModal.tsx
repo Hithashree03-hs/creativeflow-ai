@@ -5,6 +5,7 @@ import type {
   AspectRatioPreference,
   ExecutionMode,
   HealthStatus,
+  LiveProvider,
   StudioSettings,
 } from "../types/chat";
 
@@ -14,11 +15,16 @@ interface SettingsModalProps {
   settings: StudioSettings;
   onChange: (next: StudioSettings) => void;
   executionMode: ExecutionMode;
+  liveProvider?: LiveProvider;
+  onChangeLiveProvider?: (provider: LiveProvider) => void;
   onSwitchMode: (mode: ExecutionMode) => void;
   health: HealthStatus | null;
   agentAuth: AgentAuthStatus | null;
   isCheckingAuth: boolean;
   onVerifyAgentAuth: () => void;
+  cloudflareAuth?: AgentAuthStatus | null;
+  isCheckingCloudflareAuth?: boolean;
+  onVerifyCloudflareAuth?: () => void;
 }
 
 const ASPECT_OPTIONS: Array<"auto" | AspectRatioPreference> = [
@@ -39,11 +45,16 @@ export function SettingsModal({
   settings,
   onChange,
   executionMode,
+  liveProvider = "auto",
+  onChangeLiveProvider,
   onSwitchMode,
   health,
   agentAuth,
   isCheckingAuth,
   onVerifyAgentAuth,
+  cloudflareAuth,
+  isCheckingCloudflareAuth = false,
+  onVerifyCloudflareAuth,
 }: SettingsModalProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -65,7 +76,7 @@ export function SettingsModal({
       aria-modal="true"
       aria-labelledby="settings-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-6 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800/80 pb-4">
           <h2 id="settings-modal-title" className="text-base font-semibold text-zinc-100">
             Studio Settings
@@ -178,6 +189,72 @@ export function SettingsModal({
               </div>
             </div>
           ) : null}
+
+          {executionMode === "live" && onChangeLiveProvider ? (
+            <div>
+              <label
+                htmlFor="settings-live-provider"
+                className="block text-xs font-medium text-zinc-300"
+              >
+                Live Image Provider
+              </label>
+              <select
+                id="settings-live-provider"
+                value={liveProvider}
+                onChange={(e) => onChangeLiveProvider(e.target.value as LiveProvider)}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 focus:border-violet-500 focus:outline-none"
+              >
+                <option value="auto">Auto (Cloudflare for images when configured, fal for video)</option>
+                <option value="cloudflare">Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell)</option>
+                <option value="fal">fal Agent SDK</option>
+              </select>
+            </div>
+          ) : null}
+
+          <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-medium text-zinc-300">Cloudflare Workers AI (Free Tier Images)</p>
+              {health?.cloudflareConfigured && onVerifyCloudflareAuth ? (
+                <button
+                  type="button"
+                  disabled={isCheckingCloudflareAuth}
+                  onClick={onVerifyCloudflareAuth}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-violet-500/40 hover:text-white disabled:opacity-50"
+                >
+                  {isCheckingCloudflareAuth ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  Verify Cloudflare
+                </button>
+              ) : null}
+            </div>
+
+            {health?.cloudflareConfigured ? (
+              cloudflareAuth?.authenticated ? (
+                <p className="flex items-center gap-2 text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>
+                    Cloudflare Workers AI verified ({health.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell"})
+                  </span>
+                </p>
+              ) : cloudflareAuth ? (
+                <p className="flex items-start gap-2 text-rose-300">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{cloudflareAuth.error?.message || "Cloudflare token check failed."}</span>
+                </p>
+              ) : (
+                <p className="text-zinc-400">
+                  Configured for {health.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell"} (10,000 Neurons/day free allowance · image-only).
+                </p>
+              )
+            ) : (
+              <p className="text-zinc-500">
+                Not configured. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in backend/.env.
+              </p>
+            )}
+          </div>
 
           <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
             <div className="flex items-center justify-between gap-2">

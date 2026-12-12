@@ -5,14 +5,17 @@ import type {
   ConversationRecord,
   ConversationSummary,
   ExecutionMode,
+  LiveProvider,
   NormalizedAgentSnapshot,
   NormalizedArtifact,
+  UploadedMediaRecord,
 } from "../types/agent.js";
 
 export interface CreateConversationInput {
   title?: string;
   categoryHint?: ConversationCategoryHint;
   mode?: ExecutionMode;
+  provider?: LiveProvider;
   falConversationId?: string | null;
 }
 
@@ -36,6 +39,9 @@ export interface ConversationStore {
   findConversationByResponseId(responseId: string): ConversationRecord | undefined;
   getArtifact(conversationId: string, artifactId: string): NormalizedArtifact | undefined;
   upsertArtifact(conversationId: string, artifact: NormalizedArtifact): void;
+  saveUpload(upload: UploadedMediaRecord): void;
+  getUpload(conversationId: string, uploadId: string): UploadedMediaRecord | undefined;
+  setUploadFalUrl(conversationId: string, uploadId: string, falStorageUrl: string): void;
   delete(id: string): boolean;
 }
 
@@ -52,6 +58,7 @@ function summarizeConversation(record: ConversationRecord): ConversationSummary 
   return {
     id: record.id,
     mode: record.mode,
+    provider: record.provider,
     falConversationId: record.falConversationId,
     title: record.title,
     categoryHint: record.categoryHint,
@@ -67,6 +74,7 @@ export class InMemoryConversationStore implements ConversationStore {
   private readonly conversations = new Map<string, ConversationRecord>();
   private readonly responseToConversation = new Map<string, string>();
   private readonly artifactsByConversation = new Map<string, Map<string, NormalizedArtifact>>();
+  private readonly uploadsByConversation = new Map<string, Map<string, UploadedMediaRecord>>();
 
   list(): ConversationSummary[] {
     return Array.from(this.conversations.values())
@@ -83,6 +91,7 @@ export class InMemoryConversationStore implements ConversationStore {
     const record: ConversationRecord = {
       id: randomUUID(),
       mode: input.mode ?? "live",
+      provider: input.provider ?? "auto",
       falConversationId: input.falConversationId ?? null,
       title: input.title?.trim() || "New Creative Session",
       categoryHint: input.categoryHint ?? "general",
@@ -93,6 +102,7 @@ export class InMemoryConversationStore implements ConversationStore {
     };
     this.conversations.set(record.id, record);
     this.artifactsByConversation.set(record.id, new Map());
+    this.uploadsByConversation.set(record.id, new Map());
     return record;
   }
 
@@ -202,6 +212,32 @@ export class InMemoryConversationStore implements ConversationStore {
     artifacts.set(artifact.id, artifact);
   }
 
+  saveUpload(upload: UploadedMediaRecord): void {
+    let uploads = this.uploadsByConversation.get(upload.conversationId);
+    if (!uploads) {
+      uploads = new Map();
+      this.uploadsByConversation.set(upload.conversationId, uploads);
+    }
+    uploads.set(upload.id, upload);
+    if (uploads.size > 20) {
+      const oldestKey = uploads.keys().next().value;
+      if (oldestKey) {
+        uploads.delete(oldestKey);
+      }
+    }
+  }
+
+  getUpload(conversationId: string, uploadId: string): UploadedMediaRecord | undefined {
+    return this.uploadsByConversation.get(conversationId)?.get(uploadId);
+  }
+
+  setUploadFalUrl(conversationId: string, uploadId: string, falStorageUrl: string): void {
+    const upload = this.uploadsByConversation.get(conversationId)?.get(uploadId);
+    if (upload) {
+      upload.falStorageUrl = falStorageUrl;
+    }
+  }
+
   delete(id: string): boolean {
     const record = this.conversations.get(id);
     if (!record) return false;
@@ -214,6 +250,7 @@ export class InMemoryConversationStore implements ConversationStore {
       this.responseToConversation.delete(record.activeResponseId);
     }
     this.artifactsByConversation.delete(id);
+    this.uploadsByConversation.delete(id);
     return this.conversations.delete(id);
   }
 }

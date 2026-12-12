@@ -24,17 +24,23 @@ function StatusBadge({
   phase,
   isStreaming,
   isDemo,
+  isCloudflare,
 }: {
   status?: NormalizedAgentSnapshot["status"];
   phase?: NormalizedAgentSnapshot["phase"];
   isStreaming: boolean;
   isDemo?: boolean;
+  isCloudflare?: boolean;
 }) {
   if (!status && isStreaming) {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-medium text-violet-200">
         <Loader2 className="h-3 w-3 animate-spin" />
-        {isDemo ? "Connecting to Demo Agent..." : "Connecting to fal Agent..."}
+        {isDemo
+          ? "Connecting to Demo Agent..."
+          : isCloudflare
+            ? "Connecting to Cloudflare Workers AI..."
+            : "Connecting to fal Agent..."}
       </span>
     );
   }
@@ -114,6 +120,10 @@ export function GenerationStatus({
   onReconnect,
 }: GenerationStatusProps) {
   const isDemo = Boolean(snapshot?.isDemo || isDemoConversation);
+  const isCloudflare = Boolean(
+    snapshot?.provider === "cloudflare" ||
+      snapshot?.operations.some((op) => op.kind === "cloudflare.image_generation"),
+  );
   const canCancel = Boolean(
     snapshot && !snapshot.stopped && isStreaming && onCancel,
   );
@@ -130,10 +140,15 @@ export function GenerationStatus({
             phase={snapshot?.phase}
             isStreaming={isStreaming}
             isDemo={isDemo}
+            isCloudflare={isCloudflare}
           />
           {isDemo ? (
             <span className="inline-flex items-center rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-200">
               Demo Simulation
+            </span>
+          ) : isCloudflare ? (
+            <span className="inline-flex items-center rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+              Cloudflare Workers AI
             </span>
           ) : null}
         </div>

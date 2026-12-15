@@ -214,9 +214,12 @@ export function WelcomeScreen({
                 Cloudflare Workers AI Ready ({health.cloudflareModel || "@cf/black-forest-labs/flux-1-schnell"})
               </p>
               <p className="mt-1 text-emerald-200/90">
-                Live image generation runs on Cloudflare Workers AI&apos;s free daily tier (10,000
-                Neurons/day shared allowance, no auto-retry). Video generation retains fal Agent SDK
-                behavior{!health.falConfigured ? " and requires FAL_KEY." : "."}
+                Cloudflare image generation is ready on the free daily tier (10,000 Neurons/day
+                shared allowance, no auto-retry). Video generation is planned for Version 2 and is
+                currently unavailable
+                {!health.falConfigured
+                  ? " (FAL_KEY is not configured)."
+                  : " with the current API key."}
               </p>
             </div>
           </div>

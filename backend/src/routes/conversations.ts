@@ -30,6 +30,10 @@ const createConversationSchema = z.object({
   provider: z.enum(["auto", "cloudflare", "fal"]).default("auto"),
 });
 
+const updateConversationSchema = z.object({
+  categoryHint: z.enum(["image", "video", "general"]),
+});
+
 const attachmentRefSchema = z.object({
   kind: z.enum(["upload", "artifact"]),
   id: z.string().min(1).max(128),
@@ -212,6 +216,27 @@ export function createConversationsRouter(
       logSafeAgentError("GET /api/conversations/:id", mapped);
       next(new HttpError(mapped.statusCode, mapped.code, mapped.message));
     }
+  });
+
+  router.patch("/:id", validateBody(updateConversationSchema), (req, res, next) => {
+    const existing = store.get(req.params.id);
+    if (!existing) {
+      next(new HttpError(404, "CONVERSATION_NOT_FOUND", "Conversation not found."));
+      return;
+    }
+    if (existing.messages.length > 0) {
+      next(
+        new HttpError(
+          409,
+          "CONVERSATION_NOT_EMPTY",
+          "Cannot change category of a conversation that already has messages.",
+        ),
+      );
+      return;
+    }
+    const body = req.body as z.infer<typeof updateConversationSchema>;
+    const updated = store.updateCategoryHint(existing.id, body.categoryHint);
+    res.json({ conversation: updated });
   });
 
   router.delete("/:id", (req, res, next) => {

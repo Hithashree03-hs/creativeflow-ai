@@ -19,7 +19,6 @@ export function StudioPage() {
     conversations,
     activeConversation,
     activeCategory,
-    setActiveCategory,
     executionMode,
     liveProvider,
     setLiveProvider,
@@ -44,6 +43,7 @@ export function StudioPage() {
     clearActionError,
     refreshAgentAuth,
     refreshCloudflareAuth,
+    selectCategory,
     startNewConversation,
     selectConversation,
     removeConversation,
@@ -78,6 +78,12 @@ export function StudioPage() {
   const activeResponseId = activeConversation?.activeResponseId ?? null;
   const effectiveMode = activeConversation?.mode ?? executionMode;
   const isVideoCategory = activeCategory === "video";
+  const isCloudflareEditBlocked =
+    effectiveMode === "live" &&
+    !isVideoCategory &&
+    pendingAttachments.length > 0 &&
+    liveProvider === "cloudflare" &&
+    Boolean(health?.cloudflareConfigured);
   const usesCloudflareBadge =
     effectiveMode === "live" &&
     !isVideoCategory &&
@@ -98,7 +104,7 @@ export function StudioPage() {
         onNewConversation={(category) => startNewConversation(category)}
         onSelectConversation={(id) => void selectConversation(id)}
         onDeleteConversation={(id) => void removeConversation(id)}
-        onSelectCategory={(category) => startNewConversation(category)}
+        onSelectCategory={(category) => void selectCategory(category)}
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
@@ -139,12 +145,17 @@ export function StudioPage() {
             ) : (
               <>
                 <span
+                  title={
+                    isCloudflareEditBlocked
+                      ? "Cloudflare Workers AI is text-to-image only. Switch provider to Auto or fal for image editing."
+                      : undefined
+                  }
                   className={`inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
                     !health
                       ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
                       : usesCloudflareBadge
                         ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                        : liveProvider === "cloudflare" && !isVideoCategory
+                        : isCloudflareEditBlocked || (liveProvider === "cloudflare" && !isVideoCategory)
                           ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
                           : !health.falConfigured
                             ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
@@ -161,7 +172,7 @@ export function StudioPage() {
                         ? "bg-rose-400"
                         : usesCloudflareBadge
                           ? "bg-emerald-400"
-                          : liveProvider === "cloudflare" && !isVideoCategory
+                          : isCloudflareEditBlocked || (liveProvider === "cloudflare" && !isVideoCategory)
                             ? "bg-amber-400"
                             : !health.falConfigured
                               ? "bg-amber-400"
@@ -177,15 +188,17 @@ export function StudioPage() {
                       ? "Offline"
                       : usesCloudflareBadge
                         ? "Cloudflare · flux-1-schnell"
-                        : liveProvider === "cloudflare" && !isVideoCategory
-                          ? "Cloudflare Config Needed"
-                          : !health.falConfigured
-                            ? "FAL_KEY Needed"
-                            : agentAuth?.authenticated
-                              ? "fal Agent Connected"
-                              : agentAuth
-                                ? "Agent Auth Blocked"
-                                : "Checking Auth..."}
+                        : isCloudflareEditBlocked
+                          ? "Image Editing Requires fal"
+                          : liveProvider === "cloudflare" && !isVideoCategory
+                            ? "Cloudflare Config Needed"
+                            : !health.falConfigured
+                              ? "FAL_KEY Needed"
+                              : agentAuth?.authenticated
+                                ? "fal Agent Connected"
+                                : agentAuth
+                                  ? "Agent Auth Blocked"
+                                  : "Checking Auth..."}
                   </span>
                 </span>
                 {health?.demoAvailable ? (
@@ -263,7 +276,7 @@ export function StudioPage() {
               health={health}
               healthError={healthError}
               agentAuth={agentAuth}
-              onSelectCategory={setActiveCategory}
+              onSelectCategory={(category) => void selectCategory(category)}
               onSelectPrompt={handleSelectExamplePrompt}
               onEnterDemoMode={() => enterDemoMode(activeCategory)}
               onEnterLiveMode={() => enterLiveMode(activeCategory)}

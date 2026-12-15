@@ -147,6 +147,22 @@ export async function getConversation(
   return data.conversation;
 }
 
+export async function updateConversationCategory(
+  conversationId: string,
+  categoryHint: CategoryFilter,
+): Promise<ConversationDetail> {
+  const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ categoryHint }),
+  });
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  const data = (await response.json()) as { conversation: ConversationDetail };
+  return data.conversation;
+}
+
 export async function deleteConversation(conversationId: string): Promise<void> {
   const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
     method: "DELETE",

@@ -133,7 +133,7 @@ export function PromptComposer({
     !isVideoCategory &&
     !hasAttachments &&
     Boolean(onFalTextModelChange) &&
-    (liveProvider === "fal" || (!cloudflareConfigured && falConfigured));
+    (liveProvider === "fal" || (liveProvider === "auto" && !cloudflareConfigured && falConfigured));
 
   const showFalEditSelector =
     executionMode === "live" &&

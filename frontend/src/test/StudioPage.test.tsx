@@ -2013,4 +2013,1196 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(screen.getByRole("button", { name: "Send prompt" })).toBeDisabled();
     expect(screen.getByText("Coming Soon (V2)")).toBeInTheDocument();
   });
+
+  it("handles Auto provider routing across health null, Cloudflare configured, Cloudflare unavailable, and explicit providers", async () => {
+    const convId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    async function runRoutingScenario(options: {
+      healthResponse: "pending" | { cloudflareConfigured: boolean; falConfigured: boolean };
+      selectProvider?: "fal" | "cloudflare";
+    }): Promise<{ provider?: string; falModel?: string; hasFalModelKey: boolean }> {
+      cleanup();
+      window.sessionStorage.clear();
+      const recordedPayloads: Array<Record<string, unknown>> = [];
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+
+        if (url.endsWith("/api/health")) {
+          if (options.healthResponse === "pending") {
+            return await new Promise<Response>(() => {
+              // Keep /api/health unresolved to test pre-health race condition
+            });
+          }
+          return jsonResponse({
+            status: "ok",
+            service: "creativeflow-backend",
+            falConfigured: options.healthResponse.falConfigured,
+            cloudflareConfigured: options.healthResponse.cloudflareConfigured,
+            cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+            demoAvailable: true,
+            nodeVersion: "v22.20.0",
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (url.endsWith("/api/health/agent")) {
+          return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+        }
+        if (url.endsWith("/api/conversations") && method === "GET") {
+          return jsonResponse({ conversations: [] });
+        }
+        if (url.endsWith("/api/conversations") && method === "POST") {
+          return jsonResponse(
+            {
+              conversation: {
+                id: convId,
+                mode: "live",
+                provider: options.selectProvider ?? "auto",
+                falConversationId: "conv_route",
+                title: "New Creative Session",
+                categoryHint: "general",
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                activeResponseId: null,
+                messages: [],
+              },
+            },
+            201,
+          );
+        }
+        if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          recordedPayloads.push(body);
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: convId,
+                  falConversationId: "conv_route",
+                  title: "Route test",
+                  userMessage: {
+                    id: "u_r_1",
+                    role: "user",
+                    text: String(body.prompt),
+                    createdAt: new Date().toISOString(),
+                  },
+                  assistantMessageId: "ast_r_1",
+                },
+              },
+              {
+                event: "done",
+                data: {
+                  assistantMessageId: "ast_r_1",
+                  snapshot: {
+                    responseId: "resp_r_1",
+                    conversationId: convId,
+                    falConversationId: "conv_route",
+                    status: "completed",
+                    phase: "finished",
+                    sequenceNumber: 2,
+                    outputText: "Done.",
+                    planSummary: null,
+                    operations: [],
+                    activities: [],
+                    artifacts: [],
+                    finalArtifactIds: [],
+                    pendingInputs: [],
+                    error: null,
+                    stopped: true,
+                    terminal: true,
+                  },
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(<App />);
+
+      if (options.healthResponse !== "pending") {
+        if (options.healthResponse.cloudflareConfigured) {
+          await screen.findByLabelText("Image generation provider");
+        } else {
+          await screen.findByLabelText("fal text-to-image model");
+        }
+      }
+
+      if (options.selectProvider) {
+        const providerSelect = screen.getByLabelText("Image generation provider");
+        fireEvent.change(providerSelect, { target: { value: options.selectProvider } });
+      }
+
+      fireEvent.change(screen.getByLabelText("Creative prompt"), {
+        target: { value: "Studio watch shot" },
+      });
+      fireEvent.click(screen.getByLabelText("Send prompt"));
+
+      expect(await screen.findByText("Done.")).toBeInTheDocument();
+      const sent = recordedPayloads[0];
+      return {
+        provider: sent.provider as string | undefined,
+        falModel: sent.falModel as string | undefined,
+        hasFalModelKey: "falModel" in sent,
+      };
+    }
+
+    // 1. Auto + health null -> does NOT attach falModel
+    const autoPending = await runRoutingScenario({ healthResponse: "pending" });
+    expect(autoPending).toEqual({ provider: "auto", falModel: undefined, hasFalModelKey: false });
+
+    // 2. Auto + Cloudflare configured -> does NOT attach falModel
+    const autoCf = await runRoutingScenario({
+      healthResponse: { cloudflareConfigured: true, falConfigured: true },
+    });
+    expect(autoCf).toEqual({ provider: "auto", falModel: undefined, hasFalModelKey: false });
+
+    // 3. Auto + Cloudflare unavailable + fal configured -> attaches default falModel
+    const autoFalOnly = await runRoutingScenario({
+      healthResponse: { cloudflareConfigured: false, falConfigured: true },
+    });
+    expect(autoFalOnly).toEqual({
+      provider: "auto",
+      falModel: "fal-ai/flux/schnell",
+      hasFalModelKey: true,
+    });
+
+    // 4. Explicit fal selection -> preserves fal and attaches falModel
+    const explicitFal = await runRoutingScenario({
+      healthResponse: { cloudflareConfigured: true, falConfigured: true },
+      selectProvider: "fal",
+    });
+    expect(explicitFal).toEqual({
+      provider: "fal",
+      falModel: "fal-ai/flux/schnell",
+      hasFalModelKey: true,
+    });
+
+    // 5. Explicit Cloudflare selection -> preserves cloudflare without falModel
+    const explicitCf = await runRoutingScenario({
+      healthResponse: { cloudflareConfigured: true, falConfigured: true },
+      selectProvider: "cloudflare",
+    });
+    expect(explicitCf).toEqual({ provider: "cloudflare", falModel: undefined, hasFalModelKey: false });
+  });
+
+  it("handles normal completion, explicit SSE error, unexpected EOF, cancellation, and stream resume accurately", async () => {
+    const convId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let mode: "done" | "error" | "eof" | "cancel" = "done";
+    let turnCounter = 0;
+    let cancelledResponseId = "";
+    let resumeCount = 0;
+
+    function createOpenSseWithSnapshot(events: Array<{ event: string; data: unknown }>) {
+      const encoder = new TextEncoder();
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const evt of events) {
+            controller.enqueue(encoder.encode(`event: ${evt.event}\ndata: ${JSON.stringify(evt.data)}\n\n`));
+          }
+          // Leave open until aborted or cancelled in test
+        },
+      });
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse(
+          {
+            conversation: {
+              id: convId,
+              mode: "live",
+              falConversationId: "fal_conv_sse",
+              title: "New Creative Session",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+
+      if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+        turnCounter += 1;
+        const body = JSON.parse(String(init?.body)) as { prompt: string };
+        const userMsg = {
+          id: `u_sse_${turnCounter}`,
+          role: "user",
+          text: body.prompt,
+          createdAt: new Date().toISOString(),
+        };
+        const astId = `ast_sse_${turnCounter}`;
+        const respId = `resp_sse_${turnCounter}`;
+        const runningSnapshot = {
+          responseId: respId,
+          conversationId: convId,
+          falConversationId: "fal_conv_sse",
+          status: "in_progress",
+          phase: "running",
+          sequenceNumber: 2,
+          outputText: `Running ${mode}...`,
+          planSummary: null,
+          operations: [
+            {
+              id: `op_${turnCounter}`,
+              kind: "generation",
+              name: "fal-ai/flux/schnell",
+              status: "in_progress",
+              artifactIds: [],
+              error: null,
+            },
+          ],
+          activities: [],
+          artifacts: [],
+          finalArtifactIds: [],
+          pendingInputs: [],
+          error: null,
+          stopped: false,
+          terminal: false,
+        };
+
+        if (mode === "done") {
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: convId,
+                  falConversationId: "fal_conv_sse",
+                  title: "SSE Test",
+                  userMessage: userMsg,
+                  assistantMessageId: astId,
+                },
+              },
+              { event: "snapshot", data: { assistantMessageId: astId, snapshot: runningSnapshot } },
+              {
+                event: "done",
+                data: {
+                  assistantMessageId: astId,
+                  snapshot: {
+                    ...runningSnapshot,
+                    status: "completed",
+                    phase: "finished",
+                    sequenceNumber: 3,
+                    outputText: "Normal completion output.",
+                    operations: [],
+                    stopped: true,
+                    terminal: true,
+                  },
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        if (mode === "error") {
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: convId,
+                  falConversationId: "fal_conv_sse",
+                  title: "SSE Test",
+                  userMessage: userMsg,
+                  assistantMessageId: astId,
+                },
+              },
+              { event: "snapshot", data: { assistantMessageId: astId, snapshot: runningSnapshot } },
+              {
+                event: "error",
+                data: {
+                  assistantMessageId: astId,
+                  responseId: respId,
+                  code: "FAL_AGENT_ERROR",
+                  message: "Upstream model stream failed.",
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        if (mode === "eof") {
+          // Stream closes cleanly at EOF right after an in_progress snapshot without done/error
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: convId,
+                  falConversationId: "fal_conv_sse",
+                  title: "SSE Test",
+                  userMessage: userMsg,
+                  assistantMessageId: astId,
+                },
+              },
+              { event: "snapshot", data: { assistantMessageId: astId, snapshot: runningSnapshot } },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+
+        return new Response(
+          createOpenSseWithSnapshot([
+            {
+              event: "conversation",
+              data: {
+                conversationId: convId,
+                falConversationId: "fal_conv_sse",
+                title: "SSE Test",
+                userMessage: userMsg,
+                assistantMessageId: astId,
+              },
+            },
+            { event: "snapshot", data: { assistantMessageId: astId, snapshot: runningSnapshot } },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url.endsWith("/api/responses/resp_sse_3/stream") && method === "GET") {
+        resumeCount += 1;
+        return new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "ast_sse_3",
+                snapshot: {
+                  responseId: "resp_sse_3",
+                  conversationId: convId,
+                  falConversationId: "fal_conv_sse",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 4,
+                  outputText: "Resumed stream completed.",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "art_resumed_1",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "fal-ai/flux/schnell",
+                      files: [
+                        {
+                          role: "primary",
+                          url: "https://v3.fal.media/files/resumed/mug.png",
+                          mimeType: "image/png",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["art_resumed_1"],
+                  pendingInputs: [],
+                  error: null,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url.endsWith("/api/responses/resp_sse_4/cancel") && method === "POST") {
+        cancelledResponseId = "resp_sse_4";
+        return jsonResponse({
+          assistantMessageId: "ast_sse_4",
+          snapshot: {
+            responseId: "resp_sse_4",
+            conversationId: convId,
+            falConversationId: "fal_conv_sse",
+            status: "cancelled",
+            phase: "finished",
+            sequenceNumber: 3,
+            outputText: "Cancelled by user.",
+            planSummary: null,
+            operations: [],
+            activities: [],
+            artifacts: [],
+            finalArtifactIds: [],
+            pendingInputs: [],
+            error: null,
+            stopped: true,
+            terminal: true,
+          },
+        });
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    const input = screen.getByLabelText("Creative prompt");
+
+    // 1. Normal completion
+    mode = "done";
+    fireEvent.change(input, { target: { value: "Turn 1" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Normal completion output.")).toBeInTheDocument();
+    expect(screen.getByText("Completed")).toBeInTheDocument();
+
+    // 2. Explicit SSE error
+    mode = "error";
+    fireEvent.change(input, { target: { value: "Turn 2" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Upstream model stream failed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
+
+    // 3. Unexpected EOF -> resets streaming state, preserves last snapshot & responseId, shows Resume stream (NOT Completed)
+    mode = "eof";
+    fireEvent.change(input, { target: { value: "Turn 3" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Running eof...")).toBeInTheDocument();
+    const resumeButtons = await screen.findAllByRole("button", { name: /Resume stream/i });
+    const eofResumeBtn = resumeButtons[resumeButtons.length - 1];
+    expect(eofResumeBtn).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Cancel$/i })).not.toBeInTheDocument();
+    expect(screen.getAllByText("Completed")).toHaveLength(1);
+    expect(screen.getAllByText("Generating").length).toBeGreaterThanOrEqual(1);
+
+    // 4. Resume after unexpected EOF -> completes and renders artifact
+    fireEvent.click(eofResumeBtn);
+    expect(await screen.findByText("Resumed stream completed.")).toBeInTheDocument();
+    expect(resumeCount).toBe(1);
+    expect((screen.getByAltText("fal-ai/flux/schnell") as HTMLImageElement).src).toBe(
+      "https://v3.fal.media/files/resumed/mug.png",
+    );
+
+    // 5. User cancellation -> cancels cleanly and settles state
+    mode = "cancel";
+    fireEvent.change(input, { target: { value: "Turn 4" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    const cancelBtn = await screen.findByRole("button", { name: /^Cancel$/i });
+    fireEvent.click(cancelBtn);
+    expect(await screen.findByText("Cancelled by user.")).toBeInTheDocument();
+    expect(cancelledResponseId).toBe("resp_sse_4");
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+  });
+
+  it("updates empty conversations on Video -> Image category switches, preserves pending attachments & existing messages, and fixes Cloudflare edit badge", async () => {
+    const convId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let currentCategoryHint = "video";
+    const patchedCategories: string[] = [];
+    const sentPrompts: Array<{ prompt: string; categoryAtSend: string; attachmentCount: number }> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { categoryHint?: string };
+        currentCategoryHint = body.categoryHint ?? "general";
+        return jsonResponse(
+          {
+            conversation: {
+              id: convId,
+              mode: "live",
+              provider: "auto",
+              falConversationId: null,
+              title: "New Creative Session",
+              categoryHint: currentCategoryHint,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}`) && method === "PATCH") {
+        const body = JSON.parse(String(init?.body)) as { categoryHint: string };
+        currentCategoryHint = body.categoryHint;
+        patchedCategories.push(currentCategoryHint);
+        return jsonResponse({
+          conversation: {
+            id: convId,
+            mode: "live",
+            provider: "auto",
+            falConversationId: null,
+            title: "New Creative Session",
+            categoryHint: currentCategoryHint,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [],
+          },
+        });
+      }
+      if (url.includes(`/api/media/upload?conversationId=${convId}`) && method === "POST") {
+        return jsonResponse(
+          {
+            attachment: {
+              id: "upl_cat_1",
+              kind: "upload",
+              mediaType: "image",
+              mimeType: "image/png",
+              label: "ref-mug.png",
+              previewUrl: `/api/media/uploads/${convId}/upl_cat_1`,
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { prompt: string; attachments?: unknown[] };
+        sentPrompts.push({
+          prompt: body.prompt,
+          categoryAtSend: currentCategoryHint,
+          attachmentCount: body.attachments?.length ?? 0,
+        });
+        if (currentCategoryHint === "video") {
+          return jsonResponse(
+            { error: { code: "FAL_VIDEO_NOT_AUTHORIZED", message: "Video blocked" } },
+            403,
+          );
+        }
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: convId,
+                falConversationId: "fal_conv_cat",
+                title: "Edited Mug",
+                userMessage: {
+                  id: "u_cat_1",
+                  role: "user",
+                  text: body.prompt,
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: "ast_cat_1",
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "ast_cat_1",
+                snapshot: {
+                  responseId: "resp_cat_1",
+                  conversationId: convId,
+                  falConversationId: "fal_conv_cat",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: "Image edit succeeded after category switch.",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [],
+                  finalArtifactIds: [],
+                  pendingInputs: [],
+                  error: null,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    // 1. Image Studio -> Video Studio (no messages/attachments yet)
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+
+    // 2. Upload image in Video Studio -> switch to Image Studio -> attachment preserved & category updated
+    const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "ref-mug.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    expect(await screen.findByText("ref-mug.png")).toBeInTheDocument();
+
+    // 3. Switching categories with pending attachments (Video -> Image -> Video -> Image) preserves attachment
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    expect(screen.getByText("ref-mug.png")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    expect(screen.getByText("ref-mug.png")).toBeInTheDocument();
+    expect(screen.getByText("Coming Soon (V2)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    expect(screen.getByText("ref-mug.png")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(patchedCategories).toEqual(["image", "video", "image"]);
+    });
+
+    // 4. Bug #4: Explicit Cloudflare provider with pending image attachment shows accurate edit badge (NOT "Cloudflare Config Needed")
+    fireEvent.click(screen.getByText("Settings"));
+    fireEvent.change(screen.getByLabelText("Live Image Provider"), {
+      target: { value: "cloudflare" },
+    });
+    fireEvent.click(screen.getByText("Done"));
+    expect(screen.getByText("Image Editing Requires fal")).toBeInTheDocument();
+    expect(screen.queryByText("Cloudflare Config Needed")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Switch from Cloudflare to Auto for edits/i }));
+    expect(screen.getByText("fal Agent Connected")).toBeInTheDocument();
+
+    // 5. Submit edit prompt -> succeeds under updated "image" category
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Place mug on warm oak" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Image edit succeeded after category switch.")).toBeInTheDocument();
+    expect(sentPrompts).toEqual([
+      { prompt: "Place mug on warm oak", categoryAtSend: "image", attachmentCount: 1 },
+    ]);
+
+    // 6. Switching categories via Sidebar with existing messages preserves messages without calling PATCH
+    const patchCountBefore = patchedCategories.length;
+    fireEvent.click(screen.getByRole("button", { name: /Video generation/i }));
+    expect(screen.getByText("Image edit succeeded after category switch.")).toBeInTheDocument();
+    expect(screen.getByText("Place mug on warm oak")).toBeInTheDocument();
+    expect(patchedCategories.length).toBe(patchCountBefore);
+
+    fireEvent.click(screen.getByRole("button", { name: /Image generation/i }));
+    expect(screen.getByText("Image edit succeeded after category switch.")).toBeInTheDocument();
+  });
+
+  it("preserves uploaded attachments and synchronizes category when switching Video -> Image during createConversation or upload", async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    async function runPendingRaceScenario(phaseToHold: "upload" | "create") {
+      cleanup();
+      window.sessionStorage.clear();
+
+      const convId =
+        phaseToHold === "upload"
+          ? "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+          : "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+      let createdCount = 0;
+      let currentCategoryHint = "video";
+      const uploadedToConversations: string[] = [];
+      const patchedCategories: string[] = [];
+      const sentMessages: Array<{
+        conversationId: string;
+        categoryAtSend: string;
+        prompt: string;
+        attachments: Array<{ kind: string; id: string }>;
+      }> = [];
+
+      const createGate = createDeferred<void>();
+      const uploadGate = createDeferred<void>();
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+
+        if (url.endsWith("/api/health")) {
+          return jsonResponse({
+            status: "ok",
+            service: "creativeflow-backend",
+            falConfigured: true,
+            cloudflareConfigured: true,
+            cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+            demoAvailable: true,
+            nodeVersion: "v22.20.0",
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (url.endsWith("/api/health/agent")) {
+          return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+        }
+        if (url.endsWith("/api/conversations") && method === "GET") {
+          return jsonResponse({ conversations: [] });
+        }
+        if (url.endsWith("/api/conversations") && method === "POST") {
+          createdCount += 1;
+          const body = JSON.parse(String(init?.body)) as { categoryHint?: string };
+          currentCategoryHint = body.categoryHint ?? "general";
+          if (phaseToHold === "create") {
+            await createGate.promise;
+          }
+          return jsonResponse(
+            {
+              conversation: {
+                id: convId,
+                mode: "live",
+                provider: "auto",
+                falConversationId: null,
+                title: "New Creative Session",
+                categoryHint: currentCategoryHint,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                activeResponseId: null,
+                messages: [],
+              },
+            },
+            201,
+          );
+        }
+        if (url.endsWith(`/api/conversations/${convId}`) && method === "PATCH") {
+          const body = JSON.parse(String(init?.body)) as { categoryHint: string };
+          currentCategoryHint = body.categoryHint;
+          patchedCategories.push(currentCategoryHint);
+          return jsonResponse({
+            conversation: {
+              id: convId,
+              mode: "live",
+              provider: "auto",
+              falConversationId: null,
+              title: "New Creative Session",
+              categoryHint: currentCategoryHint,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          });
+        }
+        if (url.includes("/api/media/upload?conversationId=") && method === "POST") {
+          const matchedConvId = url.split("conversationId=")[1]?.split("&")[0] ?? "";
+          uploadedToConversations.push(matchedConvId);
+          if (phaseToHold === "upload") {
+            await uploadGate.promise;
+          }
+          return jsonResponse(
+            {
+              attachment: {
+                id: `upl_${phaseToHold}_1`,
+                kind: "upload",
+                mediaType: "image",
+                mimeType: "image/png",
+                label: `ref-${phaseToHold}.png`,
+                previewUrl: `/api/media/uploads/${matchedConvId}/upl_${phaseToHold}_1`,
+              },
+            },
+            201,
+          );
+        }
+        if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+          const body = JSON.parse(String(init?.body)) as {
+            prompt: string;
+            attachments?: Array<{ kind: string; id: string }>;
+          };
+          sentMessages.push({
+            conversationId: convId,
+            categoryAtSend: currentCategoryHint,
+            prompt: body.prompt,
+            attachments: body.attachments ?? [],
+          });
+          return new Response(
+            createSseStream([
+              {
+                event: "conversation",
+                data: {
+                  conversationId: convId,
+                  falConversationId: "fal_conv_race",
+                  title: "Race Edit",
+                  userMessage: {
+                    id: "u_race_1",
+                    role: "user",
+                    text: body.prompt,
+                    createdAt: new Date().toISOString(),
+                  },
+                  assistantMessageId: "ast_race_1",
+                },
+              },
+              {
+                event: "done",
+                data: {
+                  assistantMessageId: "ast_race_1",
+                  snapshot: {
+                    responseId: "resp_race_1",
+                    conversationId: convId,
+                    falConversationId: "fal_conv_race",
+                    status: "completed",
+                    phase: "finished",
+                    sequenceNumber: 2,
+                    outputText: `Completed ${phaseToHold} race edit.`,
+                    planSummary: null,
+                    operations: [],
+                    activities: [],
+                    artifacts: [],
+                    finalArtifactIds: [],
+                    pendingInputs: [],
+                    error: null,
+                    stopped: true,
+                    terminal: true,
+                  },
+                },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(<App />);
+      fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+      expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+
+      const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
+      const file = new File([new Uint8Array([137, 80, 78, 71])], `ref-${phaseToHold}.png`, {
+        type: "image/png",
+      });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+
+      if (phaseToHold === "upload") {
+        await waitFor(() => {
+          expect(uploadedToConversations).toEqual([convId]);
+        });
+        // Switch Video -> Image while upload is still in flight
+        fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+        await waitFor(() => {
+          expect(patchedCategories).toEqual(["image"]);
+        });
+        uploadGate.resolve();
+      } else {
+        await waitFor(() => {
+          expect(createdCount).toBe(1);
+        });
+        // Switch Video -> Image while createConversation is still pending
+        fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+        createGate.resolve();
+      }
+
+      expect(await screen.findByText(`ref-${phaseToHold}.png`)).toBeInTheDocument();
+      await waitFor(() => {
+        expect(patchedCategories).toEqual(["image"]);
+      });
+
+      fireEvent.change(screen.getByLabelText("Creative prompt"), {
+        target: { value: "Restyle mug in studio light" },
+      });
+      fireEvent.click(screen.getByLabelText("Send prompt"));
+
+      expect(await screen.findByText(`Completed ${phaseToHold} race edit.`)).toBeInTheDocument();
+      expect(createdCount).toBe(1);
+      expect(uploadedToConversations).toEqual([convId]);
+      expect(sentMessages).toEqual([
+        {
+          conversationId: convId,
+          categoryAtSend: "image",
+          prompt: "Restyle mug in studio light",
+          attachments: [{ kind: "upload", id: `upl_${phaseToHold}_1` }],
+        },
+      ]);
+    }
+
+    // 1. Switching Video -> Image while an upload request is pending
+    await runPendingRaceScenario("upload");
+    // 2. Switching categories while createConversation is pending
+    await runPendingRaceScenario("create");
+  });
+
+  it("serializes rapid category switches, rolls back failed PATCH to allow retry, and waits for category sync before sending prompts", async () => {
+    const convId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    let currentCategoryHint = "video";
+    let inFlightPatches = 0;
+    let peakInFlightPatches = 0;
+    const patchedCategories: string[] = [];
+    const sentMessages: Array<{
+      conversationId: string;
+      categoryAtSend: string;
+      prompt: string;
+      attachmentIds: string[];
+    }> = [];
+
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    let nextPatchGate: ReturnType<typeof createDeferred<void>> | null = null;
+    let failNextPatch = false;
+    let turnIndex = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { categoryHint?: string };
+        currentCategoryHint = body.categoryHint ?? "general";
+        return jsonResponse(
+          {
+            conversation: {
+              id: convId,
+              mode: "live",
+              provider: "auto",
+              falConversationId: null,
+              title: "New Creative Session",
+              categoryHint: currentCategoryHint,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}`) && method === "PATCH") {
+        inFlightPatches += 1;
+        peakInFlightPatches = Math.max(peakInFlightPatches, inFlightPatches);
+        try {
+          const body = JSON.parse(String(init?.body)) as { categoryHint: string };
+          const gate = nextPatchGate;
+          if (gate) {
+            nextPatchGate = null;
+            await gate.promise;
+          }
+          patchedCategories.push(body.categoryHint);
+          if (failNextPatch) {
+            failNextPatch = false;
+            return jsonResponse(
+              { error: { code: "SYNC_FAILED", message: "Category sync failed temporarily." } },
+              500,
+            );
+          }
+          currentCategoryHint = body.categoryHint;
+          return jsonResponse({
+            conversation: {
+              id: convId,
+              mode: "live",
+              provider: "auto",
+              falConversationId: null,
+              title: "New Creative Session",
+              categoryHint: currentCategoryHint,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          });
+        } finally {
+          inFlightPatches -= 1;
+        }
+      }
+      if (url.includes(`/api/media/upload?conversationId=${convId}`) && method === "POST") {
+        return jsonResponse(
+          {
+            attachment: {
+              id: "upl_sync_1",
+              kind: "upload",
+              mediaType: "image",
+              mimeType: "image/png",
+              label: "ref-sync.png",
+              previewUrl: `/api/media/uploads/${convId}/upl_sync_1`,
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+        turnIndex += 1;
+        const body = JSON.parse(String(init?.body)) as {
+          prompt: string;
+          attachments?: Array<{ id: string }>;
+        };
+        sentMessages.push({
+          conversationId: convId,
+          categoryAtSend: currentCategoryHint,
+          prompt: body.prompt,
+          attachmentIds: (body.attachments ?? []).map((item) => item.id),
+        });
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: convId,
+                falConversationId: "fal_conv_sync",
+                title: "Synced Edit",
+                userMessage: {
+                  id: `u_s_${turnIndex}`,
+                  role: "user",
+                  text: body.prompt,
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: `ast_s_${turnIndex}`,
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: `ast_s_${turnIndex}`,
+                snapshot: {
+                  responseId: `resp_s_${turnIndex}`,
+                  conversationId: convId,
+                  falConversationId: "fal_conv_sync",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: "Synced category prompt completed.",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [],
+                  finalArtifactIds: [],
+                  pendingInputs: [],
+                  error: null,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "ref-sync.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    expect(await screen.findByText("ref-sync.png")).toBeInTheDocument();
+
+    // 3. Rapid Video -> Image -> Video switches serialize PATCH calls and prevent older "image" response from overwriting "video"
+    const patch1Gate = createDeferred<void>();
+    nextPatchGate = patch1Gate;
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    await waitFor(() => {
+      expect(inFlightPatches).toBe(1);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    // Second PATCH is serialized behind the first, and UI already shows Video Studio
+    expect(screen.getByText("Coming Soon (V2)")).toBeInTheDocument();
+    expect(peakInFlightPatches).toBe(1);
+
+    patch1Gate.resolve();
+    await waitFor(() => {
+      expect(patchedCategories).toEqual(["image", "video"]);
+    });
+    expect(peakInFlightPatches).toBe(1);
+    expect(screen.getByText("Coming Soon (V2)")).toBeInTheDocument();
+    expect(currentCategoryHint).toBe("video");
+
+    // 4. PATCH failure restores last confirmed category ("video"), preserves attachment, and allows retrying "image"
+    failNextPatch = true;
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    expect(await screen.findByText("Category sync failed temporarily.")).toBeInTheDocument();
+    expect(screen.getByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+    expect(screen.getByText("Coming Soon (V2)")).toBeInTheDocument();
+    expect(screen.getByText("ref-sync.png")).toBeInTheDocument();
+    expect(currentCategoryHint).toBe("video");
+
+    // 5. Retry the same category ("Image Studio") while holding its PATCH, and submit prompt immediately
+    const retryPatchGate = createDeferred<void>();
+    nextPatchGate = retryPatchGate;
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    expect(screen.getByText("ref-sync.png")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Warm studio lighting" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+
+    // Prompt submission waits for the in-flight category PATCH before calling POST /messages
+    expect(sentMessages).toHaveLength(0);
+    retryPatchGate.resolve();
+
+    expect(await screen.findByText("Synced category prompt completed.")).toBeInTheDocument();
+    expect(patchedCategories).toEqual(["image", "video", "image", "image"]);
+    expect(sentMessages).toEqual([
+      {
+        conversationId: convId,
+        categoryAtSend: "image",
+        prompt: "Warm studio lighting",
+        attachmentIds: ["upl_sync_1"],
+      },
+    ]);
+  });
 });

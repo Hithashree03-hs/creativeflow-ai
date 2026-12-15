@@ -29,6 +29,10 @@ export interface ConversationStore {
   create(input?: CreateConversationInput): ConversationRecord;
   setFalConversationId(id: string, falConversationId: string): ConversationRecord | undefined;
   updateTitle(id: string, title: string): ConversationRecord | undefined;
+  updateCategoryHint(
+    id: string,
+    categoryHint: ConversationCategoryHint,
+  ): ConversationRecord | undefined;
   appendMessage(id: string, message: ChatMessageRecord): ConversationRecord | undefined;
   upsertAssistantSnapshot(
     conversationId: string,
@@ -122,6 +126,17 @@ export class InMemoryConversationStore implements ConversationStore {
       record.title = clean.slice(0, 80);
       record.updatedAt = new Date().toISOString();
     }
+    return record;
+  }
+
+  updateCategoryHint(
+    id: string,
+    categoryHint: ConversationCategoryHint,
+  ): ConversationRecord | undefined {
+    const record = this.conversations.get(id);
+    if (!record) return undefined;
+    record.categoryHint = categoryHint;
+    record.updatedAt = new Date().toISOString();
     return record;
   }
 

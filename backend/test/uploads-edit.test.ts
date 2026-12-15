@@ -377,3 +377,104 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     server.close();
   }
 });
+
+test("PATCH /api/conversations/:id updates empty video conversation with uploaded image to image category cleanly", async () => {
+  const store = new InMemoryConversationStore();
+  const subscribeCalls: string[] = [];
+
+  const mockAgent = {
+    conversations: {
+      create: async () => ({ id: "fal_conv_patch", title: null, active_response_ids: [] }),
+    },
+  } as unknown as AgentClient;
+
+  const agentService = createFalAgentService(
+    () => mockAgent,
+    () => async () => "https://v3.fal.media/uploads/patched_img.png",
+    () => async (endpointId) => {
+      subscribeCalls.push(endpointId);
+      return {
+        requestId: "req_patch_edit",
+        data: {
+          images: [{ url: "https://v3b.fal.media/files/edited/patched_out.png", content_type: "image/png" }],
+        },
+      };
+    },
+  );
+
+  const app = createApp({
+    store,
+    agentService,
+    cloudflareService: null,
+    demoAgentService: createDemoAgentService({ stepDelayMs: 5 }),
+  });
+
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Create empty Video Studio conversation and upload an image
+    const createRes = await fetch(`${baseUrl}/api/conversations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ categoryHint: "video", mode: "live" }),
+    });
+    assert.equal(createRes.status, 201);
+    const { conversation } = (await createRes.json()) as { conversation: { id: string } };
+
+    const uploadRes = await fetch(`${baseUrl}/api/media/upload?conversationId=${conversation.id}`, {
+      method: "POST",
+      headers: { "Content-Type": "image/png", "X-Filename": "sketch.png" },
+      body: VALID_PNG_BYTES,
+    });
+    assert.equal(uploadRes.status, 201);
+    const { attachment } = (await uploadRes.json()) as { attachment: { id: string } };
+
+    // 2. While categoryHint is still video, message submission stays blocked
+    const blockedRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "Turn sketch into product photo",
+        attachments: [{ kind: "upload", id: attachment.id }],
+      }),
+    });
+    assert.equal(blockedRes.status, 403);
+    assert.equal(subscribeCalls.length, 0);
+
+    // 3. Switching empty conversation to image preserves the uploaded attachment
+    const patchRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ categoryHint: "image" }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patchJson = (await patchRes.json()) as { conversation: { categoryHint: string } };
+    assert.equal(patchJson.conversation.categoryHint, "image");
+
+    const editRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "Turn sketch into product photo",
+        attachments: [{ kind: "upload", id: attachment.id }],
+      }),
+    });
+    assert.equal(editRes.status, 200);
+    const frames = parseSseFrames(await editRes.text());
+    assert.equal(frames[frames.length - 1].event, "done");
+    assert.deepEqual(subscribeCalls, ["google/nano-banana-2.1/edit"]);
+
+    // 4. PATCH on non-empty conversation is rejected safely
+    const nonEmptyPatch = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ categoryHint: "video" }),
+    });
+    assert.equal(nonEmptyPatch.status, 409);
+  } finally {
+    server.close();
+  }
+});

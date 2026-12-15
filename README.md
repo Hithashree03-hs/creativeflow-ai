@@ -24,7 +24,7 @@ The backend integrates:
 | Area | Status | Notes |
 |---|---|---|
 | **Implemented Functionality** | Complete | Conversational React studio UI, model selector with upfront pricing disclosures, Express + TypeScript API, SSE streaming & cancellation, Cloudflare Workers AI text-to-image, official fal Agent SDK (`@fal-ai/client@1.11.0-alpha.4`) orchestration & text-to-image (4 authorized models), direct authorized fal image editing (`google/nano-banana-2.1/edit`, `openai/gpt-image-2/edit`) integrated into the agent workflow, media upload (`POST /api/media/upload`), session-scoped downloads (`GET /api/media/download`), Version 2 video gating, and isolated Demo Mode (`mode: "demo"`). |
-| **Successfully Tested Functionality** | Verified | Backend TypeScript check, `24/24` backend unit/integration tests, backend build, frontend TypeScript check, `10/10` frontend UI tests, frontend Vite build, Cloudflare Workers AI live image generation, and GoStudio `FAL_KEY` verification (REST + Agent SDK auth, `fal-ai/flux/schnell` image generation, and access confirmation across all 6 authorized endpoints). |
+| **Successfully Tested Functionality** | Verified | Backend TypeScript check, `25/25` isolated backend unit/integration tests, backend build, frontend TypeScript check, `15/15` isolated frontend UI tests, frontend Vite build, and read-only production health/credential checks (`/api/health`, `/api/health/agent`, `/api/health/cloudflare`). Live fal/Cloudflare inference was not executed during automated test runs to avoid spending credits or neurons. |
 | **Video Access Limitation (Version 2 / Coming Soon)** | Restricted on fal key | All queried fal video generation/editing models return HTTP `403` on the current GoStudio `FAL_KEY` (the account is unlocked with no observed credit restriction; only video endpoints are unauthorized). **Video Studio** stays visibly marked **Version 2 · Coming Soon** in Live Mode, never calls unauthorized video endpoints, and never substitutes Cloudflare. Sample video previews remain available in explicit Demo Mode. |
 
 ## Main Features
@@ -125,7 +125,7 @@ gostudio-creative-agent/
 
 ## Prerequisites
 
-- **Node.js:** `v22.0.0+` (verified locally on `v22.20.0`, deployed on Render `v26.14.0`)
+- **Node.js:** `v22.0.0+` (verified locally on `v22.20.0`, deployed on Render `v26.x`)
 - **npm:** `10.x`
 - **Cloudflare Workers AI credentials** *(for live free-tier image generation)*: `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` with Account Workers AI Read & Edit permissions
 - **fal API key** *(required in `backend/.env` as `FAL_KEY=...` for live fal image generation/editing)*: `FAL_KEY`
@@ -199,10 +199,10 @@ npm run build
 Verified automated results (isolated unit/integration suites mocking `AgentClient`, `subscribe`, Cloudflare `fetch`, and frontend `fetch` so no paid credits or neurons are spent by automated test runs):
 
 - **Backend TypeScript (`tsc --noEmit`):** Passed (`0` errors)
-- **Backend Tests (`tsx --test test/**/*.test.ts`):** `24/24` tests passed (`api.test.ts`, `cloudflare.test.ts`, `fal-models.test.ts`, `uploads-edit.test.ts`)
+- **Backend Tests (`tsx --test test/**/*.test.ts`):** `25/25` tests passed (`api.test.ts`, `cloudflare.test.ts`, `fal-models.test.ts`, `uploads-edit.test.ts`)
 - **Backend Production Build (`tsc`):** Passed
 - **Frontend TypeScript (`tsc -b --noEmit`):** Passed (`0` errors)
-- **Frontend Tests (`vitest run`):** `10/10` tests passed (`StudioPage.test.tsx`)
+- **Frontend Tests (`vitest run`):** `15/15` tests passed (`StudioPage.test.tsx`)
 - **Frontend Production Build (`tsc -b && vite build`):** Passed (`dist/` generated)
 
 ## Demonstration Walkthrough Instructions
@@ -210,8 +210,8 @@ Verified automated results (isolated unit/integration suites mocking `AgentClien
 To inspect the live application (or deployed app at **https://creativeflow-ai-ecru.vercel.app**):
 
 1. **Verify Backend Connection & Provider Readiness:**
-   - Open the studio and confirm the header status badge reflects active providers (`Cloudflare · flux-1-schnell` / `fal Agent Ready`).
-   - Open **Settings → Verify Cloudflare** (`GET /api/health/cloudflare`) or **Check Live Key** (`GET /api/health/agent`) to inspect read-only provider readiness without spending credits or neurons.
+   - Open the studio and confirm the header status badge reflects active providers (`Cloudflare · flux-1-schnell` / `fal Agent Connected`).
+   - Open **Settings → Verify Cloudflare** (`GET /api/health/cloudflare`) or **Verify Auth** (`GET /api/health/agent`) to inspect read-only provider readiness without spending credits or neurons.
 2. **Select an Authorized fal Model or Use Cloudflare Images:**
    - In **Image Studio** (or **All Studio**), switch to **fal Agent SDK** (or keep **Auto** when Cloudflare is preferred) and inspect the model selector showing the economical `fal-ai/flux/schnell` default plus upfront pricing disclosures before choosing higher-cost endpoints (`fal-ai/flux/dev`, `google/nano-banana-2.1`, `openai/gpt-image-2`).
    - Click **Edit Image** (or upload PNG/JPEG/WebP/GIF) to run image editing strictly through `google/nano-banana-2.1/edit` or `openai/gpt-image-2/edit`, inspect previews inline, and click **Download** to verify attachment downloads.

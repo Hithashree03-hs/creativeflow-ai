@@ -11,28 +11,32 @@
 
 ## Project Overview
 
-CreativeFlow AI pairs a dark-first conversational interface with an AI creative studio. Users describe visual ideas in natural language, follow live progress over Server-Sent Events (SSE), preview generated media inline, attach uploaded images/videos or previous outputs for follow-up editing, and download assets cleanly.
+CreativeFlow AI pairs a dark-first conversational interface with an AI creative studio. Users describe visual ideas in natural language, follow live progress over Server-Sent Events (SSE), preview generated media inline, attach uploaded images or previous outputs for follow-up editing, and download assets cleanly.
 
-The backend preserves the official **fal Agent SDK** (`@fal-ai/client@1.11.0-alpha.4`) for agentic planning, clarifications/approvals, multimodal editing (`input_image`, `input_file`, `fal.input_artifact`), and video generation, while integrating **Cloudflare Workers AI** (`@cf/black-forest-labs/flux-1-schnell`) for live free-tier text-to-image generation. An explicit, visibly labeled **Demo Mode** (`mode: "demo"`) is also available for offline UI walkthroughs using locally bundled sample files; real provider errors never silently fall back to Demo Mode.
+The backend integrates:
+- **Official fal Agent SDK & Authorized Endpoints (`@fal-ai/client@1.11.0-alpha.4`):** Strictly scoped to the **six GoStudio-authorized fal image endpoints** — four text-to-image models (defaulting economically to `fal-ai/flux/schnell`, never `google/nano-banana-3`) and two image-editing models (`google/nano-banana-2.1/edit` default and `openai/gpt-image-2/edit`). Higher-cost model pricing is disclosed upfront in the UI before selection.
+- **Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`):** Retained for free-tier live text-to-image generation (`Auto (Cloudflare Images)` when Cloudflare credentials are configured).
+- **Video Studio (`Version 2 · Coming Soon`):** Kept visible as an upcoming Version 2 capability in the UI; video models return HTTP `403` on the current GoStudio `FAL_KEY`, so Live Mode disables live video generation/editing without invoking unauthorized video endpoints or substituting another provider.
+- **Explicit Demo Mode (`mode: "demo"`):** Visibly labeled interactive walkthrough using locally bundled sample files; real provider errors never silently fall back to Demo Mode.
 
 ## Current Capability Status
 
 | Area | Status | Notes |
 |---|---|---|
-| **Implemented Functionality** | Complete | Conversational React studio UI, Express + TypeScript API, SSE streaming & cancellation, Cloudflare Workers AI text-to-image, official fal Agent SDK client (`@fal-ai/client@1.11.0-alpha.4`), media upload (`POST /api/media/upload`), session-scoped downloads (`GET /api/media/download`), and isolated Demo Mode (`mode: "demo"`). |
-| **Successfully Tested Functionality** | Verified | Backend TypeScript check, `19/19` backend unit/integration tests, backend build, frontend TypeScript check, `9/9` frontend UI tests, frontend Vite build, and Cloudflare Workers AI live image generation, preview, and download. |
-| **Blocked by External Provider Access** | Blocked on fal account | Live **fal Agent SDK** video generation, live fal image-to-image / video editing, and live fal clarification/approval turns are implemented in code and tested with mocked SDK doubles, but live fal execution is currently blocked because the owner's fal account does not show the required `AGENT` permission preset and currently displays a credit restriction (fal Support has been contacted). |
+| **Implemented Functionality** | Complete | Conversational React studio UI, model selector with upfront pricing disclosures, Express + TypeScript API, SSE streaming & cancellation, Cloudflare Workers AI text-to-image, official fal Agent SDK (`@fal-ai/client@1.11.0-alpha.4`) orchestration & text-to-image (4 authorized models), direct authorized fal image editing (`google/nano-banana-2.1/edit`, `openai/gpt-image-2/edit`) integrated into the agent workflow, media upload (`POST /api/media/upload`), session-scoped downloads (`GET /api/media/download`), Version 2 video gating, and isolated Demo Mode (`mode: "demo"`). |
+| **Successfully Tested Functionality** | Verified | Backend TypeScript check, `24/24` backend unit/integration tests, backend build, frontend TypeScript check, `10/10` frontend UI tests, frontend Vite build, Cloudflare Workers AI live image generation, and GoStudio `FAL_KEY` verification (REST + Agent SDK auth, `fal-ai/flux/schnell` image generation, and access confirmation across all 6 authorized endpoints). |
+| **Video Access Limitation (Version 2 / Coming Soon)** | Restricted on fal key | All queried fal video generation/editing models return HTTP `403` on the current GoStudio `FAL_KEY` (the account is unlocked with no observed credit restriction; only video endpoints are unauthorized). **Video Studio** stays visibly marked **Version 2 · Coming Soon** in Live Mode, never calls unauthorized video endpoints, and never substitutes Cloudflare. Sample video previews remain available in explicit Demo Mode. |
 
 ## Main Features
 
-- **Conversational Studio UI:** Dark-first responsive layout (desktop sidebar, mobile slide-over drawer, All/Image/Video studio categories, starter prompt cards, settings modal).
-- **Cloudflare Workers AI Live Images:** Stateless text-to-image generation via `@cf/black-forest-labs/flux-1-schnell` with server-only credentials, single-attempt execution (zero automatic retries to conserve daily neurons), magic-byte validation, inline preview, and attachment download.
-- **Official fal Agent SDK Integration:** Server-side `createFalClient().agent` (`conversations`, `responses.create/stream/retrieve/answer/cancel`, `artifacts.retrieve`) and `storage.upload`, with `response.status` and `response.fal.phase` tracking.
-- **Media Upload & Edit Routing:** Upload PNG, JPEG, WebP, GIF images (up to 15 MiB) or MP4, WebM, MOV videos (up to 50 MiB) via `/api/media/upload`, or click **Edit / Animate** / **Edit Video** on a generated artifact. Uploaded or artifact-referenced edits route exclusively to the fal Agent SDK (`input_image`, `input_file`, `fal.input_artifact`) — Cloudflare text-to-image never masquerades as image-to-image editing.
+- **Conversational Studio UI:** Dark-first responsive layout (desktop sidebar, mobile slide-over drawer, All/Image/Video studio categories, starter prompt cards, model selector, settings modal).
+- **Authorized fal Model Selector & Upfront Cost Disclosure:** In Image Studio / All Studio when using fal, users can choose among the four authorized text-to-image models (`fal-ai/flux/schnell` economical default, `fal-ai/flux/dev`, `google/nano-banana-2.1`, `openai/gpt-image-2`) and two authorized image-editing models (`google/nano-banana-2.1/edit` default, `openai/gpt-image-2/edit`), with higher per-megapixel/token pricing clearly disclosed before selection.
+- **Cloudflare Workers AI Live Images:** Retained stateless text-to-image generation via `@cf/black-forest-labs/flux-1-schnell` with server-only credentials, single-attempt execution (zero automatic retries to conserve daily neurons), magic-byte validation, inline preview, and attachment download.
+- **fal Agent SDK Orchestration & Authorized Direct Edit Routing:** Server-side `createFalClient().agent` remains the core conversational agent and text-to-image orchestrator, pinning `preferredModels["text-to-image"]` to the selected authorized model (default `fal-ai/flux/schnell`) with a runtime operation guard blocking unauthorized models. Uploaded images (`POST /api/media/upload`, PNG/JPEG/WebP/GIF up to 15 MiB) or generated image follow-ups (**Edit Image**) are orchestrated by `FalAgentService` directly against the two authorized fal `/edit` endpoints via `client.subscribe` + `client.storage.upload` (while preserving shared SSE streaming, approvals, cancellation, and artifact downloads) — Cloudflare text-to-image never masquerades as image-to-image editing.
 - **Live SSE Streaming & Recovery:** Real-time `snapshot` and `done` SSE events with 15-second `: keepalive` heartbeats, in-flight cancellation (`POST /api/responses/:responseId/cancel`), stream reconnection (`GET /api/responses/:responseId/stream`), and page-refresh thread recovery via `sessionStorage` + `?sync=true`.
 - **Interactive Clarifications & Approvals:** `ClarificationCard` renders single-select, multi-select, optional free-text questions (`kind: "clarification"`), and plan approvals (`kind: "approval"`).
 - **Secure Media Downloads:** Session-verified `/api/media/download` endpoint with SSRF protections (HTTPS + allowlisted fal CDN hosts), expired URL refresh via `agent.artifacts.retrieve`, and `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff` headers.
-- **Explicit Demo Mode:** User-initiated `mode: "demo"` workflow demonstrating clarification, plan approval/rejection, SSE progress, and local sample previews/downloads (`Demo Mode (Simulated)` / `Demo Sample` badges throughout).
+- **Video Studio (`Version 2 · Coming Soon`) & Explicit Demo Mode:** Live video prompts/uploads are gated cleanly (`403 FAL_VIDEO_NOT_AUTHORIZED`) while keeping Version 2 UI visible; `mode: "demo"` showcases full clarification, plan approval/rejection, and local sample image/video workflows (`Demo Mode (Simulated)` / `Demo Sample` badges throughout).
 
 ## Architecture
 
@@ -43,6 +47,7 @@ gostudio-creative-agent/
 ├── frontend/                  # React 19 + Vite + Tailwind CSS v4 studio UI
 │   ├── src/
 │   │   ├── components/        # Sidebar, WelcomeScreen, MessageList, MediaResultCard, ClarificationCard, etc.
+│   │   ├── config/            # falModels.ts (UI model metadata & pricing disclosure copy)
 │   │   ├── hooks/             # useCreativeChat (SSE state, session sync, uploads, cancel, retry)
 │   │   ├── pages/             # StudioPage
 │   │   ├── services/          # api.ts (REST + fetch SSE stream parser + resolveMediaUrl)
@@ -52,14 +57,14 @@ gostudio-creative-agent/
 │   └── vercel.json            # SPA fallback rewrite for Vercel
 ├── backend/                   # Express + TypeScript API server
 │   ├── src/
-│   │   ├── config/            # env.ts (Zod validation + secret normalization)
+│   │   ├── config/            # env.ts (Zod validation + secret normalization), falModels.ts (6-model allowlist)
 │   │   ├── middleware/        # validate.ts, errorHandler.ts
 │   │   ├── routes/            # health.ts, conversations.ts, responses.ts, media.ts
 │   │   ├── services/          # falAgent.ts, cloudflareImage.ts, demoAgent.ts, demoPromptMatcher.ts, sessionStore.ts
 │   │   ├── types/             # agent.ts (normalized DTOs)
 │   │   └── utils/             # sse.ts (SSE framing & keepalives)
 │   ├── assets/                # Locally bundled Demo Mode sample JPG/MP4 files
-│   └── test/                  # api.test.ts, cloudflare.test.ts, uploads-edit.test.ts
+│   └── test/                  # api.test.ts, cloudflare.test.ts, fal-models.test.ts, uploads-edit.test.ts
 ├── docs/
 │   ├── architecture.md
 │   └── product-writeup.md
@@ -90,28 +95,40 @@ gostudio-creative-agent/
   - Read-only auth check via `GET /api/health/cloudflare` queries `/ai/models/search?search=flux-1-schnell` and consumes zero neurons.
   - Enforces a `2048`-character prompt limit, `steps: 4`, configurable timeout (`CLOUDFLARE_REQUEST_TIMEOUT_MS`, default `60000` ms), and **zero automatic retries** to protect Cloudflare's `10,000` Neurons/day free allowance.
   - Validates returned base64/binary image magic bytes (`JPEG`, `PNG`, `WebP`, `GIF`), stores buffers in memory scoped to the conversation (`/api/media/assets/:conversationId/:artifactId/:fileIndex`), and clears them when the conversation is deleted.
-  - **Stateless Behavior:** `@cf/black-forest-labs/flux-1-schnell` is stateless text-to-image only. Follow-up prompts without attachments generate a new image; image-to-image editing with uploaded files or **Edit / Animate** always routes to the fal Agent SDK (or returns `400 CLOUDFLARE_UNSUPPORTED_EDIT` if `provider: "cloudflare"` is explicitly forced).
+  - **Stateless Behavior:** `@cf/black-forest-labs/flux-1-schnell` is stateless text-to-image only. Follow-up prompts without attachments generate a new image; image-to-image editing with uploaded files or **Edit Image** routes to `FalAgentService` to invoke the two authorized `/edit` endpoints directly (`google/nano-banana-2.1/edit` or `openai/gpt-image-2/edit`) — never masquerading as Cloudflare editing (and returning `400 CLOUDFLARE_UNSUPPORTED_EDIT` if `provider: "cloudflare"` is explicitly forced).
 
-### Official fal Agent SDK Integration & Current Limitation
+### Official fal Agent SDK Integration, Authorized Models & Video Limitation
 
 - **Version Pinning:** `@fal-ai/client` is strictly pinned to `1.11.0-alpha.4` in [`backend/package.json`](backend/package.json) because newer `1.11.0-alpha.6` and `1.11.0` releases do not expose `src/agent/`.
-- **SDK Surface Used ([`backend/src/services/falAgent.ts`](backend/src/services/falAgent.ts)):**
-  - `createFalClient({ credentials, retry: { maxRetries: 3 } })` (`client.agent` and `client.storage.upload`)
+- **GoStudio-Authorized fal Endpoints ([`backend/src/config/falModels.ts`](backend/src/config/falModels.ts)):**
+
+  | Capability | Endpoint | Default | Disclosed Pricing Summary |
+  |---|---|---|---|
+  | Text-to-image | `fal-ai/flux/schnell` | **Default** | `$0.003 / megapixel` (economical default) |
+  | Text-to-image | `fal-ai/flux/dev` | Optional | `$0.025 / megapixel` (~8.3x `schnell`) |
+  | Text-to-image | `google/nano-banana-2.1` | Optional | Token-billed (`$1.764/1M` input, `$8.823/1M` text output, `$35.294/1M` image output) |
+  | Text-to-image | `openai/gpt-image-2` | Optional | Token-billed (`$5.00/1M` text in, `$8.00/1M` image in, `$10.00/1M` text out, `$30.00/1M` image out; `high` quality default) |
+  | Image editing | `google/nano-banana-2.1/edit` | **Default** | Token-billed (`$1.764/1M` input, `$8.823/1M` text output, `$35.294/1M` image output; `1K` default, `~$0.041/1K edit`) |
+  | Image editing | `openai/gpt-image-2/edit` | Optional | Token-billed (`$5.00/1M` text in, `$8.00/1M` image in, `$10.00/1M` text out, `$30.00/1M` image out; `high` quality default) |
+
+- **Model Restriction & Routing Guards ([`backend/src/services/falAgent.ts`](backend/src/services/falAgent.ts)):**
+  - **Text-to-image (`agent.responses.create`):** Always explicitly sets `preferredModels: { "text-to-image": selectedTextModel }` (defaulting to `fal-ai/flux/schnell` so the SDK never falls back to `google/nano-banana-3`), paired with a runtime operation guard that cancels any run attempting an unauthorized `fal.operation` endpoint and returns `403 FAL_MODEL_NOT_AUTHORIZED`.
+  - **Uploaded & Artifact Image Editing (`client.subscribe` + `client.storage.upload`):** Executed directly against the validated `/edit` endpoint (`google/nano-banana-2.1/edit` default or `openai/gpt-image-2/edit`) inside `FalAgentService` rather than through `agent.responses.create` (which only accepts `"text-to-image"` in `preferredModels` and would otherwise auto-select `google/nano-banana-3/edit`). Direct edit runs emit normalized workflow snapshots over SSE (`Queued` → `Generating` → `Completed`), honor optional `reviewBeforeGenerating` approval, support cancellation (`POST /api/responses/:id/cancel`), and stay reusable as follow-up artifacts.
+- **SDK Surface Used:**
+  - `createFalClient({ credentials, retry: { maxRetries: 3 } })` (`client.agent`, `client.subscribe`, and `client.storage.upload`)
   - `agent.conversations.create`, `agent.conversations.retrieve`, `agent.conversations.list`
   - `agent.responses.create`, `agent.responses.stream`, `agent.responses.retrieve`, `agent.responses.answer`, `agent.responses.cancel`
   - `agent.artifacts.retrieve`
-  - Multimodal inputs (`input_image`, `input_file`, `fal.input_artifact`, `input_text`)
-- **Current fal Account Limitation:**
-  - fal's Agent API requires both an API key created with the **`AGENT` permission preset** and available account credits/billing standing.
-  - At submission time, the owner's fal dashboard does not display the `AGENT` permission preset and currently shows a credit restriction (fal Support has been contacted).
-  - Accordingly, when `FAL_KEY` is unset, video generation and attachment-based editing return `503 FAL_KEY_MISSING`; when a restricted or non-`AGENT` key is configured, `mapSdkError` surfaces `403 FAL_AGENT_PERMISSION_REQUIRED` or `402/403 FAL_CREDITS_EXHAUSTED` honestly without falling back to Demo Mode or fabricating outputs.
+- **Video Access Limitation (`Version 2 · Coming Soon`):**
+  - Live API checks confirmed that the GoStudio-provided `FAL_KEY` is active and unlocked for the six image models above, while fal video models return HTTP `403`.
+  - In Live Mode, **Video Studio** remains visible as **Version 2 · Coming Soon**, video prompts/uploads are rejected cleanly (`403 FAL_VIDEO_NOT_AUTHORIZED`) without invoking unauthorized video endpoints or substituting Cloudflare Workers AI, and missing/invalid keys continue to return `503 FAL_KEY_MISSING`, `401 FAL_AUTH_INVALID`, `403 FAL_AGENT_PERMISSION_REQUIRED`, or `402/403 FAL_CREDITS_EXHAUSTED`.
 
 ## Prerequisites
 
 - **Node.js:** `v22.0.0+` (verified locally on `v22.20.0`, deployed on Render `v26.14.0`)
 - **npm:** `10.x`
 - **Cloudflare Workers AI credentials** *(for live free-tier image generation)*: `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` with Account Workers AI Read & Edit permissions
-- **fal API key** *(optional locally if testing Cloudflare/Demo only; required with `AGENT` preset & account balance for live fal video/editing)*: `FAL_KEY`
+- **fal API key** *(required in `backend/.env` as `FAL_KEY=...` for live fal image generation/editing)*: `FAL_KEY`
 
 ## Installation & Local Development
 
@@ -153,7 +170,7 @@ gostudio-creative-agent/
 | `CLOUDFLARE_ACCOUNT_ID` | For Cloudflare images | — | Cloudflare Account ID (server-only) |
 | `CLOUDFLARE_API_TOKEN` | For Cloudflare images | — | Cloudflare API Token with Workers AI Read/Edit permissions (server-only) |
 | `CLOUDFLARE_REQUEST_TIMEOUT_MS` | No | `60000` | Cloudflare Workers AI request timeout in ms (`1000`–`300000`) |
-| `FAL_KEY` | For live fal Agent/video | — | fal API key with `AGENT` permission preset (server-only) |
+| `FAL_KEY` | For live fal image generation/editing | — | Server-only fal API key (`FAL_KEY=...` in `backend/.env`) |
 
 ### Frontend (`frontend/.env` / Vercel Environment)
 
@@ -179,28 +196,27 @@ npm test
 npm run build
 ```
 
-Verified automated results (isolated unit/integration suites mocking `AgentClient`, Cloudflare `fetch`, and frontend `fetch` so no paid credits or neurons are spent by tests):
+Verified automated results (isolated unit/integration suites mocking `AgentClient`, `subscribe`, Cloudflare `fetch`, and frontend `fetch` so no paid credits or neurons are spent by automated test runs):
 
 - **Backend TypeScript (`tsc --noEmit`):** Passed (`0` errors)
-- **Backend Tests (`tsx --test test/**/*.test.ts`):** `19/19` tests passed (`api.test.ts`, `cloudflare.test.ts`, `uploads-edit.test.ts`)
+- **Backend Tests (`tsx --test test/**/*.test.ts`):** `24/24` tests passed (`api.test.ts`, `cloudflare.test.ts`, `fal-models.test.ts`, `uploads-edit.test.ts`)
 - **Backend Production Build (`tsc`):** Passed
 - **Frontend TypeScript (`tsc -b --noEmit`):** Passed (`0` errors)
-- **Frontend Tests (`vitest run`):** `9/9` tests passed (`StudioPage.test.tsx`)
+- **Frontend Tests (`vitest run`):** `10/10` tests passed (`StudioPage.test.tsx`)
 - **Frontend Production Build (`tsc -b && vite build`):** Passed (`dist/` generated)
 
 ## Demonstration Walkthrough Instructions
 
-To inspect the live deployed application at **https://creativeflow-ai-ecru.vercel.app**:
+To inspect the live application (or deployed app at **https://creativeflow-ai-ecru.vercel.app**):
 
-1. **Verify Backend Connection & Cloudflare Readiness:**
-   - Open the studio and confirm the header status badge displays `Cloudflare · flux-1-schnell`.
-   - Open **Settings → Verify Cloudflare** to verify read-only authentication (`GET /api/health/cloudflare`) without consuming neurons.
-2. **Generate & Download a Live Image (Cloudflare Workers AI):**
-   - Stay in **All Studio** or **Image Studio**, select a starter prompt (e.g., *Studio Product Photography*), and click **Send**.
-   - Observe the live SSE status transitions (`Queued` → `Generating` → `Completed`), inspect the generated image (click expand for lightbox), and click **Download** to verify attachment download.
-3. **Inspect Honest Error Handling for Blocked Video / Editing:**
-   - Switch to **Video Studio** (or attach an uploaded image / click **Edit / Animate** on a generated image) and submit a prompt.
-   - Observe that the request routes to the fal Agent SDK path and surfaces the exact backend status error (`FAL_KEY_MISSING`, `FAL_AGENT_PERMISSION_REQUIRED`, or `FAL_CREDITS_EXHAUSTED`) rather than pretending to edit or silently falling back to demo data.
+1. **Verify Backend Connection & Provider Readiness:**
+   - Open the studio and confirm the header status badge reflects active providers (`Cloudflare · flux-1-schnell` / `fal Agent Ready`).
+   - Open **Settings → Verify Cloudflare** (`GET /api/health/cloudflare`) or **Check Live Key** (`GET /api/health/agent`) to inspect read-only provider readiness without spending credits or neurons.
+2. **Select an Authorized fal Model or Use Cloudflare Images:**
+   - In **Image Studio** (or **All Studio**), switch to **fal Agent SDK** (or keep **Auto** when Cloudflare is preferred) and inspect the model selector showing the economical `fal-ai/flux/schnell` default plus upfront pricing disclosures before choosing higher-cost endpoints (`fal-ai/flux/dev`, `google/nano-banana-2.1`, `openai/gpt-image-2`).
+   - Click **Edit Image** (or upload PNG/JPEG/WebP/GIF) to run image editing strictly through `google/nano-banana-2.1/edit` or `openai/gpt-image-2/edit`, inspect previews inline, and click **Download** to verify attachment downloads.
+3. **Inspect Video Studio (`Version 2 · Coming Soon`):**
+   - Switch to **Video Studio** and observe the **Version 2 · Coming Soon** badge and notice indicating that video models remain unauthorized (`403 FAL_VIDEO_NOT_AUTHORIZED`) on the current `FAL_KEY` without invoking unauthorized video endpoints or substituting another provider.
 4. **Walk Through Explicit Demo Mode:**
    - Click **Demo Mode** in the header, submit an underspecified prompt (such as `"Studio ceramic mug"` or `"Make a football video"`), step through interactive clarification and plan approval/rejection, observe simulated SSE streaming, and inspect/download the clearly badged `Demo Sample` output.
 
@@ -227,6 +243,6 @@ To inspect the live deployed application at **https://creativeflow-ai-ecru.verce
 ## Known Limitations
 
 - **Ephemeral In-Memory Session Store:** Conversations, uploaded attachments, and Cloudflare-generated image buffers live in memory (`InMemoryConversationStore`) for V1, so backend restarts clear active sessions.
-- **fal Agent Access Prerequisite:** Live video generation and uploaded/artifact media editing require a funded fal account with an `AGENT`-preset `FAL_KEY`, which is currently pending fal Support resolution on the owner's account.
+- **fal Video Access Limitation (Version 2 / Coming Soon):** On the current GoStudio `FAL_KEY`, only the six image generation and image-editing endpoints listed above are authorized; video models return HTTP `403`, so live video generation/editing is disabled cleanly until Version 2.
 - **Cloudflare Stateless Text-to-Image:** `@cf/black-forest-labs/flux-1-schnell` generates single-turn text-to-image outputs (`steps: 4`, max `2048` characters) under Cloudflare's `10,000` Neurons/day free allowance and does not inspect prior turn images or attachments.
 - **Audio & 3D Artifacts:** Non-image/video fal artifacts fall back to external links in V1 rather than inline players.

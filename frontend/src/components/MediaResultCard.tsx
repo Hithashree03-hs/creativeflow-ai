@@ -16,6 +16,7 @@ import type { NormalizedArtifact, NormalizedArtifactFile } from "../types/chat";
 interface MediaResultCardProps {
   conversationId: string;
   artifact: NormalizedArtifact;
+  isDemoConversation?: boolean;
   onRetryTurn?: () => void;
   onUseAsInput?: (artifact: NormalizedArtifact, fileIndex: number) => void;
 }
@@ -31,6 +32,7 @@ function isVideoAsset(artifact: NormalizedArtifact, file: NormalizedArtifactFile
 export function MediaResultCard({
   conversationId,
   artifact,
+  isDemoConversation = false,
   onRetryTurn,
   onUseAsInput,
 }: MediaResultCardProps) {
@@ -186,7 +188,11 @@ export function MediaResultCard({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2.5 py-1.5 text-xs font-medium text-violet-200 transition hover:border-violet-400/50 hover:bg-violet-500/25 hover:text-white"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
-                      {isImage ? "Edit / Animate" : "Edit Video"}
+                      {isImage
+                        ? isDemoConversation || isDemoSample
+                          ? "Edit / Animate"
+                          : "Edit Image"
+                        : "Edit Video"}
                     </button>
                   ) : null}
 

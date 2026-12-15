@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AgentProtocolError,
   AgentRequestError,
+  ApiError,
   createFalClient,
   isAgentStopped,
   isAgentTerminal,
@@ -16,6 +17,13 @@ import {
   type FalClient,
 } from "@fal-ai/client";
 import { env } from "../config/env.js";
+import {
+  AUTHORIZED_FAL_EDIT_MODELS,
+  isAuthorizedFalModel,
+  resolveAuthorizedFalEditModel,
+  resolveAuthorizedFalTextModel,
+  type AuthorizedFalEditModelId,
+} from "../config/falModels.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import type {
   AnswerSubmissionInput,
@@ -78,6 +86,24 @@ export type StorageUploadFn = (file: Blob) => Promise<string>;
 export function getFalStorageUpload(): StorageUploadFn {
   const client = getFalClientForKey(env.falKey);
   return (file: Blob) => client.storage.upload(file);
+}
+
+export type FalSubscribeFn = (
+  endpointId: string,
+  options: {
+    input: Record<string, unknown>;
+    abortSignal?: AbortSignal;
+    logs?: boolean;
+  },
+) => Promise<{ data: unknown; requestId: string }>;
+
+export function getFalSubscribe(): FalSubscribeFn {
+  const client = getFalClientForKey(env.falKey);
+  return (endpointId, options) =>
+    client.subscribe(endpointId as never, options as never) as Promise<{
+      data: unknown;
+      requestId: string;
+    }>;
 }
 
 export function normalizeArtifact(artifact: AgentArtifact): NormalizedArtifact {
@@ -203,6 +229,7 @@ export function normalizeResponseView(
         }
       : undefined,
     error: response.error ? { code: response.error.code, message: response.error.message } : null,
+    provider: "fal",
     stopped: isAgentStopped(response),
     terminal: isAgentTerminal(response),
   };
@@ -251,35 +278,50 @@ function formatDetailSentence(detail: string): string {
   return detail.replace(/\.+$/, "");
 }
 
-function extractSafeUpstreamDetail(err: AgentRequestError): {
+function extractBodyDetail(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const record = body as Record<string, unknown>;
+  const nestedError =
+    record.error && typeof record.error === "object"
+      ? (record.error as Record<string, unknown>)
+      : undefined;
+  const candidate =
+    (nestedError && typeof nestedError.message === "string" && nestedError.message) ||
+    (typeof record.detail === "string" && record.detail) ||
+    (typeof record.message === "string" && record.message);
+  return candidate && candidate.trim() ? candidate.trim() : undefined;
+}
+
+function extractUpstreamHttpDetail(err: AgentRequestError | ApiError<unknown>): {
+  status: number | undefined;
   detail: string;
   requestId?: string;
 } {
-  const cause = err.cause;
   let detail = err.message || "";
   let requestId: string | undefined;
 
+  if (err instanceof ApiError) {
+    requestId = err.requestId?.trim() || undefined;
+    detail = extractBodyDetail(err.body) || detail;
+    return {
+      status: err.status,
+      detail: sanitizeErrorMessage(detail),
+      requestId,
+    };
+  }
+
+  const cause = err.cause;
   if (cause && typeof cause === "object") {
     if ("requestId" in cause && typeof cause.requestId === "string" && cause.requestId.trim()) {
       requestId = cause.requestId.trim();
     }
-    if ("body" in cause && cause.body && typeof cause.body === "object") {
-      const body = cause.body as Record<string, unknown>;
-      const nestedError =
-        body.error && typeof body.error === "object"
-          ? (body.error as Record<string, unknown>)
-          : undefined;
-      const candidate =
-        (nestedError && typeof nestedError.message === "string" && nestedError.message) ||
-        (typeof body.detail === "string" && body.detail) ||
-        (typeof body.message === "string" && body.message);
-      if (candidate && candidate.trim()) {
-        detail = candidate.trim();
-      }
+    if ("body" in cause) {
+      detail = extractBodyDetail(cause.body) || detail;
     }
   }
 
   return {
+    status: err.status,
     detail: sanitizeErrorMessage(detail),
     requestId,
   };
@@ -299,11 +341,11 @@ export function mapSdkError(err: unknown): {
     };
   }
 
-  if (err instanceof AgentRequestError) {
-    const { detail, requestId } = extractSafeUpstreamDetail(err);
+  if (err instanceof AgentRequestError || err instanceof ApiError) {
+    const { status, detail, requestId } = extractUpstreamHttpDetail(err);
     const lower = detail.toLowerCase();
 
-    if (err.status === 401) {
+    if (status === 401) {
       const reason = detail ? ` (${detail})` : "";
       return {
         statusCode: 401,
@@ -313,7 +355,7 @@ export function mapSdkError(err: unknown): {
       };
     }
 
-    if (err.status === 403) {
+    if (status === 403) {
       const cleanDetail = formatDetailSentence(detail);
       if (
         lower.includes("agent") &&
@@ -324,6 +366,19 @@ export function mapSdkError(err: unknown): {
           code: "FAL_AGENT_PERMISSION_REQUIRED",
           requestId,
           message: `fal Agent API rejected FAL_KEY (HTTP 403): ${cleanDetail}. Generate a new key at https://fal.ai/dashboard/keys with the AGENT permission preset.`,
+        };
+      }
+
+      if (
+        lower.includes("not have access to model") ||
+        lower.includes("restricted from accessing this model") ||
+        lower.includes("resource_restricted")
+      ) {
+        return {
+          statusCode: 403,
+          code: "FAL_MODEL_NOT_AUTHORIZED",
+          requestId,
+          message: `fal rejected model execution (HTTP 403): ${cleanDetail}. Only the six GoStudio-authorized models are permitted.`,
         };
       }
 
@@ -354,7 +409,7 @@ export function mapSdkError(err: unknown): {
       };
     }
 
-    if (err.status === 402) {
+    if (status === 402) {
       const cleanDetail = formatDetailSentence(detail);
       return {
         statusCode: 402,
@@ -366,7 +421,7 @@ export function mapSdkError(err: unknown): {
       };
     }
 
-    if (err.status === 429) {
+    if (status === 429) {
       return {
         statusCode: 429,
         code: "FAL_RATE_LIMITED",
@@ -376,7 +431,7 @@ export function mapSdkError(err: unknown): {
     }
 
     if (
-      err.status === undefined &&
+      status === undefined &&
       (lower.includes("fetch failed") ||
         lower.includes("enotfound") ||
         lower.includes("econnrefused") ||
@@ -391,7 +446,7 @@ export function mapSdkError(err: unknown): {
     }
 
     return {
-      statusCode: err.status && err.status >= 400 && err.status < 600 ? err.status : 502,
+      statusCode: status && status >= 400 && status < 600 ? status : 502,
       code: "FAL_AGENT_REQUEST_ERROR",
       requestId,
       message: detail || "The fal Agent API request failed.",
@@ -429,7 +484,9 @@ export function logSafeAgentError(
   mapped: { statusCode: number; code: string; message: string; requestId?: string },
 ): void {
   const reqIdPart = mapped.requestId ? ` requestId=${mapped.requestId}` : "";
-  console.error(`[backend] ${context}: status=${mapped.statusCode} code=${mapped.code}${reqIdPart} message="${mapped.message}"`);
+  console.error(
+    `[backend] ${context}: status=${mapped.statusCode} code=${mapped.code}${reqIdPart} message="${mapped.message}"`,
+  );
 }
 
 export interface CreateTurnParams {
@@ -439,12 +496,16 @@ export interface CreateTurnParams {
   aspectRatio?: AspectRatioPreference;
   askWhenAmbiguous?: boolean;
   reviewBeforeGenerating?: boolean;
+  falModel?: string;
   attachments?: ResolvedTurnAttachment[];
   idempotencyKey?: string;
   signal?: AbortSignal;
 }
 
 export interface FalAgentService {
+  isVideoSupported?(): boolean;
+  assertConfigured?(): void;
+  abortConversationRuns?(conversationId: string): void;
   verifyAuth(signal?: AbortSignal): Promise<{ authenticated: true }>;
   createConversation(title?: string, signal?: AbortSignal): Promise<string>;
   retrieveConversation(
@@ -476,11 +537,364 @@ export interface FalAgentService {
   retrieveArtifact(artifactId: string, signal?: AbortSignal): Promise<NormalizedArtifact>;
 }
 
+export interface CreateFalAgentServiceOptions {
+  videoEnabled?: boolean;
+}
+
+interface DirectEditRunState {
+  responseId: string;
+  conversationId: string;
+  falConversationId: string;
+  editModel: AuthorizedFalEditModelId;
+  prompt: string;
+  aspectRatio?: AspectRatioPreference;
+  imageUrls: string[];
+  approvalRequestId: string;
+  snapshot: NormalizedAgentSnapshot;
+  cancelled: boolean;
+  abortController: AbortController;
+  listeners: Set<() => void>;
+}
+
+const GPT_IMAGE_2_SIZE_MAP: Partial<Record<AspectRatioPreference, string>> = {
+  "1:1": "square_hd",
+  "4:3": "landscape_4_3",
+  "3:4": "portrait_4_3",
+  "16:9": "landscape_16_9",
+  "9:16": "portrait_16_9",
+};
+
+function buildDirectEditInput(
+  editModel: AuthorizedFalEditModelId,
+  prompt: string,
+  imageUrls: string[],
+  aspectRatio?: AspectRatioPreference,
+): Record<string, unknown> {
+  if (editModel === "google/nano-banana-2.1/edit") {
+    return {
+      prompt,
+      image_urls: imageUrls,
+      num_images: 1,
+      resolution: "1K",
+      ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+    };
+  }
+
+  const mappedSize = aspectRatio ? GPT_IMAGE_2_SIZE_MAP[aspectRatio] : undefined;
+  return {
+    prompt,
+    image_urls: imageUrls,
+    num_images: 1,
+    ...(mappedSize ? { image_size: mappedSize } : {}),
+  };
+}
+
+function isUrlExpiredOrExpiring(urlExpiresAt?: string | null): boolean {
+  if (!urlExpiresAt) return false;
+  const expiresMs = Date.parse(urlExpiresAt);
+  if (Number.isNaN(expiresMs)) return false;
+  return expiresMs <= Date.now() + 15000;
+}
+
+function extractEditedImages(
+  rawData: unknown,
+): Array<{ url: string; mimeType: string }> {
+  if (!rawData || typeof rawData !== "object") {
+    return [];
+  }
+  const images = (rawData as { images?: unknown }).images;
+  if (!Array.isArray(images)) {
+    return [];
+  }
+  const results: Array<{ url: string; mimeType: string }> = [];
+  for (const item of images) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { url?: unknown; content_type?: unknown };
+    if (typeof record.url === "string" && record.url.startsWith("https://")) {
+      results.push({
+        url: record.url,
+        mimeType:
+          typeof record.content_type === "string" && record.content_type.startsWith("image/")
+            ? record.content_type
+            : "image/png",
+      });
+    }
+  }
+  return results;
+}
+
+async function assertAuthorizedOperationsInView(
+  view: AgentResponseView,
+  agent: AgentClient,
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const item of view.output) {
+    if (item.type !== "fal.operation") continue;
+    const isModelOperation = item.kind === "generation" || item.name.includes("/");
+    if (!isModelOperation) continue;
+    if (!isAuthorizedFalModel(item.name)) {
+      await agent.responses
+        .cancel(view.id, { idempotencyKey: randomUUID(), signal })
+        .catch(() => undefined);
+      throw new HttpError(
+        403,
+        "FAL_MODEL_NOT_AUTHORIZED",
+        `fal Agent SDK attempted to select unauthorized model "${item.name}". Blocked to ensure only the six authorized fal models are used.`,
+      );
+    }
+  }
+}
+
 export function createFalAgentService(
   clientProvider: () => AgentClient = getFalAgentClient,
   storageUploadProvider: () => StorageUploadFn = getFalStorageUpload,
+  subscribeProvider?: () => FalSubscribeFn,
+  options: CreateFalAgentServiceOptions = {},
 ): FalAgentService {
+  const videoEnabled = options.videoEnabled ?? false;
+  const resolveSubscribeProvider: () => FalSubscribeFn =
+    subscribeProvider ??
+    (clientProvider === getFalAgentClient
+      ? getFalSubscribe
+      : () => {
+          throw new HttpError(
+            500,
+            "FAL_SUBSCRIBE_NOT_CONFIGURED",
+            "Injected fal test client does not provide a subscribe handler.",
+          );
+        });
+  const directEditRuns = new Map<string, DirectEditRunState>();
+  const directEditArtifacts = new Map<string, NormalizedArtifact>();
+
+  function notifyEditListeners(run: DirectEditRunState): void {
+    for (const listener of run.listeners) {
+      listener();
+    }
+  }
+
+  function updateEditSnapshot(
+    run: DirectEditRunState,
+    patch: Partial<NormalizedAgentSnapshot>,
+  ): void {
+    run.snapshot = {
+      ...run.snapshot,
+      ...patch,
+      provider: "fal",
+      isDemo: false,
+      sequenceNumber: run.snapshot.sequenceNumber + 1,
+    };
+    notifyEditListeners(run);
+  }
+
+  async function executeDirectEditRun(run: DirectEditRunState): Promise<void> {
+    await Promise.resolve();
+    if (run.cancelled) return;
+
+    const opId = run.snapshot.operations[0]?.id ?? `fal_edit_op_${randomUUID()}`;
+    const activityId = `fal_edit_act_${randomUUID()}`;
+    const startedAt = Date.now();
+
+    const runningOp: NormalizedOperation = {
+      id: opId,
+      kind: "fal.image_edit",
+      name: run.editModel,
+      status: "in_progress",
+      artifactIds: [],
+      error: null,
+      progress: {
+        completed: 1,
+        total: 2,
+        message: `Editing image with ${run.editModel}`,
+      },
+    };
+
+    const runningActivity: NormalizedActivity = {
+      id: activityId,
+      kind: "tool",
+      label: `fal Image Edit · ${run.editModel}`,
+      status: "running",
+    };
+
+    updateEditSnapshot(run, {
+      status: "in_progress",
+      phase: "running",
+      outputText: `Editing image with ${run.editModel}...`,
+      operations: [runningOp],
+      activities: [runningActivity],
+      stopped: false,
+      terminal: false,
+    });
+
+    try {
+      const subscribe = resolveSubscribeProvider();
+      const result = await subscribe(run.editModel, {
+        input: buildDirectEditInput(run.editModel, run.prompt, run.imageUrls, run.aspectRatio),
+        abortSignal: run.abortController.signal,
+        logs: true,
+      });
+
+      if (run.cancelled) return;
+
+      const editedImages = extractEditedImages(result.data);
+      if (editedImages.length === 0) {
+        throw new HttpError(
+          502,
+          "FAL_EMPTY_EDIT_OUTPUT",
+          `Model ${run.editModel} completed without returning an image URL.`,
+        );
+      }
+
+      const artifactId = `fal_edit_art_${randomUUID()}`;
+      const artifact: NormalizedArtifact = {
+        id: artifactId,
+        kind: "media",
+        mediaType: "image",
+        producedBy: run.editModel,
+        isDemoSample: false,
+        files: editedImages.map((img, idx) => ({
+          role: idx === 0 ? "primary" : `variant_${idx + 1}`,
+          url: img.url,
+          mimeType: img.mimeType,
+          urlExpiresAt: null,
+        })),
+      };
+      directEditArtifacts.set(artifactId, artifact);
+
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      updateEditSnapshot(run, {
+        status: "completed",
+        phase: "finished",
+        outputText: `Edited image using ${run.editModel}.`,
+        operations: [
+          {
+            ...runningOp,
+            status: "completed",
+            artifactIds: [artifactId],
+            progress: {
+              completed: 2,
+              total: 2,
+              message: "Image edit ready",
+            },
+          },
+        ],
+        activities: [
+          {
+            ...runningActivity,
+            status: "completed",
+            durationMs,
+          },
+        ],
+        artifacts: [artifact],
+        finalArtifactIds: [artifactId],
+        error: null,
+        stopped: true,
+        terminal: true,
+      });
+    } catch (err) {
+      if (run.cancelled) return;
+      const mapped = mapSdkError(err);
+      logSafeAgentError(`Direct fal image edit (${run.editModel})`, mapped);
+      const durationMs = Math.max(1, Date.now() - startedAt);
+
+      updateEditSnapshot(run, {
+        status: "failed",
+        phase: "finished",
+        outputText: "",
+        operations: [
+          {
+            ...runningOp,
+            status: "failed",
+            error: { code: mapped.code, message: mapped.message },
+            progress: {
+              completed: 1,
+              total: 2,
+              message: "Failed",
+            },
+          },
+        ],
+        activities: [
+          {
+            ...runningActivity,
+            status: "completed",
+            durationMs,
+          },
+        ],
+        error: { code: mapped.code, message: mapped.message },
+        stopped: true,
+        terminal: true,
+      });
+    }
+  }
+
+  async function resolveEditImageUrls(
+    attachments: ResolvedTurnAttachment[],
+    agent: AgentClient,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const imageUrls: string[] = [];
+    for (const attachment of attachments) {
+      if (attachment.falStorageUrl) {
+        imageUrls.push(attachment.falStorageUrl);
+        continue;
+      }
+
+      if (attachment.buffer) {
+        const uploadFn = storageUploadProvider();
+        const blobBytes = new Uint8Array(attachment.buffer);
+        const uploadedUrl = await uploadFn(new Blob([blobBytes], { type: attachment.mimeType }));
+        attachment.onFalStorageUrl?.(uploadedUrl);
+        imageUrls.push(uploadedUrl);
+        continue;
+      }
+
+      if (
+        attachment.kind === "artifact" &&
+        attachment.fileUrl &&
+        attachment.fileUrl.startsWith("https://") &&
+        !isUrlExpiredOrExpiring(attachment.urlExpiresAt)
+      ) {
+        imageUrls.push(attachment.fileUrl);
+        continue;
+      }
+
+      if (attachment.kind === "artifact" && attachment.artifactId) {
+        const cached = directEditArtifacts.get(attachment.artifactId);
+        const fileIdx = attachment.fileIndex ?? 0;
+        if (cached?.files[fileIdx]?.url) {
+          imageUrls.push(cached.files[fileIdx].url);
+          continue;
+        }
+        const refreshed = await agent.artifacts.retrieve(attachment.artifactId, { signal });
+        const refreshedUrl = refreshed.files?.[fileIdx]?.url;
+        if (!refreshedUrl || !refreshedUrl.startsWith("https://")) {
+          throw new HttpError(
+            400,
+            "INVALID_ATTACHMENT",
+            "Referenced image artifact URL could not be resolved for editing.",
+          );
+        }
+        imageUrls.push(refreshedUrl);
+        continue;
+      }
+
+      throw new HttpError(
+        400,
+        "INVALID_ATTACHMENT",
+        "Attached file payload is unavailable.",
+      );
+    }
+    return imageUrls;
+  }
+
   return {
+    isVideoSupported(): boolean {
+      return videoEnabled;
+    },
+
+    assertConfigured(): void {
+      clientProvider();
+    },
+
     async verifyAuth(signal?: AbortSignal): Promise<{ authenticated: true }> {
       const agent = clientProvider();
       // Read-only metadata query; does not trigger model inference or spend credits.
@@ -505,26 +919,112 @@ export function createFalAgentService(
 
     async createResponse(params: CreateTurnParams): Promise<NormalizedAgentSnapshot> {
       const agent = clientProvider();
-      const hasOverrides =
-        params.aspectRatio !== undefined || params.reviewBeforeGenerating !== undefined;
+      const attachments = params.attachments ?? [];
 
-      const falConfig: NonNullable<AgentRequest["fal"]> = {};
-      if (params.askWhenAmbiguous) {
-        falConfig.on_ambiguity = "ask";
+      const hasVideoAttachment = attachments.some((att) => att.mediaType === "video");
+      if (hasVideoAttachment && !videoEnabled) {
+        throw new HttpError(
+          403,
+          "FAL_VIDEO_NOT_AUTHORIZED",
+          "Live video editing and animation are coming in Version 2. Video models are not authorized on the current fal API key.",
+        );
       }
-      if (hasOverrides) {
-        falConfig.generation_settings_overrides = {
-          ...(params.aspectRatio ? { preferences: { aspect_ratio: params.aspectRatio } } : {}),
-          ...(params.reviewBeforeGenerating !== undefined
-            ? { reviewBeforeGenerating: params.reviewBeforeGenerating }
-            : {}),
+
+      // Uploaded or referenced image editing uses ONLY the two authorized editing endpoints directly
+      // because fal Agent SDK's preferredModels has no image-to-image task slot and defaults to google/nano-banana-3/edit.
+      if (attachments.length > 0 && !hasVideoAttachment) {
+        const selectedEditModel = resolveAuthorizedFalEditModel(params.falModel);
+        const imageUrls = await resolveEditImageUrls(attachments, agent, params.signal);
+
+        const responseId = `fal_edit_resp_${randomUUID()}`;
+        const opId = `fal_edit_op_${randomUUID()}`;
+        const approvalRequestId = `fal_edit_approve_${randomUUID()}`;
+        const modelInfo = AUTHORIZED_FAL_EDIT_MODELS.find((m) => m.id === selectedEditModel);
+
+        const initialSnapshot: NormalizedAgentSnapshot = {
+          responseId,
+          conversationId: params.conversationId,
+          falConversationId: params.falConversationId,
+          status: "queued",
+          phase: "queued",
+          sequenceNumber: 1,
+          outputText: `Submitting image edit to ${selectedEditModel}...`,
+          planSummary: null,
+          operations: [
+            {
+              id: opId,
+              kind: "fal.image_edit",
+              name: selectedEditModel,
+              status: "queued",
+              artifactIds: [],
+              error: null,
+              progress: {
+                completed: 0,
+                total: 2,
+                message: "Queued",
+              },
+            },
+          ],
+          activities: [],
+          artifacts: [],
+          finalArtifactIds: [],
+          pendingInputs: [],
+          error: null,
+          isDemo: false,
+          provider: "fal",
+          stopped: false,
+          terminal: false,
         };
+
+        const run: DirectEditRunState = {
+          responseId,
+          conversationId: params.conversationId,
+          falConversationId: params.falConversationId,
+          editModel: selectedEditModel,
+          prompt: params.prompt,
+          aspectRatio: params.aspectRatio,
+          imageUrls,
+          approvalRequestId,
+          snapshot: initialSnapshot,
+          cancelled: false,
+          abortController: new AbortController(),
+          listeners: new Set(),
+        };
+        directEditRuns.set(responseId, run);
+
+        if (params.reviewBeforeGenerating) {
+          const disclosure = modelInfo?.pricingDisclosure ?? "Higher cost than FLUX.1 [schnell].";
+          void Promise.resolve().then(() => {
+            if (run.cancelled) return;
+            updateEditSnapshot(run, {
+              status: "incomplete",
+              phase: "waiting_for_input",
+              outputText: `Prepared image edit with ${selectedEditModel}. Review and approve before running.`,
+              planSummary: `Endpoint: ${selectedEditModel}\nInputs: ${imageUrls.length} image(s)\nPricing: ${disclosure}`,
+              pendingInputs: [
+                {
+                  id: approvalRequestId,
+                  kind: "approval",
+                  status: "pending",
+                  prompt: `Approve image edit using ${selectedEditModel}? (${disclosure})`,
+                  target: { itemId: opId, revision: 1 },
+                  acceptedAnswers: ["approve", "reject"],
+                },
+              ],
+              stopped: true,
+              terminal: false,
+            });
+          });
+        } else {
+          void executeDirectEditRun(run);
+        }
+
+        return initialSnapshot;
       }
 
-      let requestInput: AgentRequest["input"] = params.prompt;
-      if (params.attachments && params.attachments.length > 0) {
+      if (hasVideoAttachment && videoEnabled) {
         const contentItems: AgentInputContent[] = [];
-        for (const attachment of params.attachments) {
+        for (const attachment of attachments) {
           if (attachment.kind === "artifact" && attachment.artifactId && !attachment.buffer) {
             contentItems.push({
               type: "fal.input_artifact",
@@ -537,23 +1037,17 @@ export function createFalAgentService(
           let mediaUrl = attachment.falStorageUrl;
           if (!mediaUrl) {
             if (!attachment.buffer) {
-              throw new HttpError(
-                400,
-                "INVALID_ATTACHMENT",
-                "Attached file payload is unavailable.",
-              );
+              throw new HttpError(400, "INVALID_ATTACHMENT", "Attached file payload is unavailable.");
             }
             const uploadFn = storageUploadProvider();
-            const blobBytes = new Uint8Array(attachment.buffer);
-            mediaUrl = await uploadFn(new Blob([blobBytes], { type: attachment.mimeType }));
+            mediaUrl = await uploadFn(
+              new Blob([new Uint8Array(attachment.buffer)], { type: attachment.mimeType }),
+            );
             attachment.onFalStorageUrl?.(mediaUrl);
           }
 
           if (attachment.mediaType === "image") {
-            contentItems.push({
-              type: "input_image",
-              image_url: mediaUrl,
-            });
+            contentItems.push({ type: "input_image", image_url: mediaUrl });
           } else {
             contentItems.push({
               type: "input_file",
@@ -563,23 +1057,60 @@ export function createFalAgentService(
           }
         }
 
-        contentItems.push({
-          type: "input_text",
-          text: params.prompt,
-        });
+        contentItems.push({ type: "input_text", text: params.prompt });
 
-        requestInput = [
-          {
-            role: "user",
-            content: contentItems,
-          },
-        ];
+        const request: AgentRequest = {
+          input: [{ role: "user", content: contentItems }],
+          conversation: params.falConversationId,
+          ...(params.askWhenAmbiguous || params.aspectRatio || params.reviewBeforeGenerating !== undefined
+            ? {
+                fal: {
+                  ...(params.askWhenAmbiguous ? { on_ambiguity: "ask" as const } : {}),
+                  ...(params.aspectRatio || params.reviewBeforeGenerating !== undefined
+                    ? {
+                        generation_settings_overrides: {
+                          ...(params.aspectRatio
+                            ? { preferences: { aspect_ratio: params.aspectRatio } }
+                            : {}),
+                          ...(params.reviewBeforeGenerating !== undefined
+                            ? { reviewBeforeGenerating: params.reviewBeforeGenerating }
+                            : {}),
+                        },
+                      }
+                    : {}),
+                },
+              }
+            : {}),
+        };
+
+        const view = await agent.responses.create(request, {
+          idempotencyKey: params.idempotencyKey ?? randomUUID(),
+          signal: params.signal,
+        });
+        return normalizeResponseView(view, params.conversationId);
       }
 
+      // Text-to-image Agent SDK path: always pin preferredModels["text-to-image"] to an authorized endpoint
+      // (defaulting to economical fal-ai/flux/schnell) so the SDK never defaults to google/nano-banana-3.
+      const selectedTextModel = resolveAuthorizedFalTextModel(params.falModel);
+
+      const falConfig: NonNullable<AgentRequest["fal"]> = {
+        ...(params.askWhenAmbiguous ? { on_ambiguity: "ask" } : {}),
+        generation_settings_overrides: {
+          preferredModels: {
+            "text-to-image": selectedTextModel,
+          },
+          ...(params.aspectRatio ? { preferences: { aspect_ratio: params.aspectRatio } } : {}),
+          ...(params.reviewBeforeGenerating !== undefined
+            ? { reviewBeforeGenerating: params.reviewBeforeGenerating }
+            : {}),
+        },
+      };
+
       const request: AgentRequest = {
-        input: requestInput,
+        input: params.prompt,
         conversation: params.falConversationId,
-        ...(Object.keys(falConfig).length > 0 ? { fal: falConfig } : {}),
+        fal: falConfig,
       };
 
       const view = await agent.responses.create(request, {
@@ -587,22 +1118,74 @@ export function createFalAgentService(
         signal: params.signal,
       });
 
+      await assertAuthorizedOperationsInView(view, agent, params.signal);
       return normalizeResponseView(view, params.conversationId);
     },
 
     async *streamResponse(
       responseId: string,
       conversationId: string,
-      options: { signal?: AbortSignal; maxReconnects?: number; reconnectDelayMs?: number } = {},
+      streamOptions: { signal?: AbortSignal; maxReconnects?: number; reconnectDelayMs?: number } = {},
     ): AsyncGenerator<NormalizedAgentSnapshot> {
+      const directRun = directEditRuns.get(responseId);
+      if (directRun) {
+        let lastSeq = directRun.snapshot.sequenceNumber;
+        yield directRun.snapshot;
+
+        while (!directRun.cancelled && !streamOptions.signal?.aborted) {
+          if (directRun.snapshot.sequenceNumber > lastSeq) {
+            lastSeq = directRun.snapshot.sequenceNumber;
+            yield directRun.snapshot;
+            continue;
+          }
+          if (directRun.snapshot.stopped) {
+            break;
+          }
+
+          await new Promise<void>((resolve) => {
+            const onUpdate = () => {
+              cleanup();
+              resolve();
+            };
+            const onAbort = () => {
+              cleanup();
+              resolve();
+            };
+            const cleanup = () => {
+              directRun.listeners.delete(onUpdate);
+              streamOptions.signal?.removeEventListener("abort", onAbort);
+            };
+
+            directRun.listeners.add(onUpdate);
+            streamOptions.signal?.addEventListener("abort", onAbort, { once: true });
+
+            if (directRun.snapshot.sequenceNumber > lastSeq || directRun.snapshot.stopped) {
+              cleanup();
+              resolve();
+            }
+          });
+
+          if (streamOptions.signal?.aborted) {
+            break;
+          }
+
+          if (directRun.snapshot.sequenceNumber > lastSeq) {
+            lastSeq = directRun.snapshot.sequenceNumber;
+            yield directRun.snapshot;
+          }
+        }
+        return;
+      }
+
       const agent = clientProvider();
       const stream = agent.responses.stream(responseId, {
-        signal: options.signal,
-        maxReconnects: options.maxReconnects ?? 3,
-        reconnectDelayMs: options.reconnectDelayMs ?? 500,
+        signal: streamOptions.signal,
+        maxReconnects: streamOptions.maxReconnects ?? 3,
+        reconnectDelayMs: streamOptions.reconnectDelayMs ?? 500,
       });
 
       for await (const view of stream) {
+        await assertAuthorizedOperationsInView(view, agent, streamOptions.signal);
         yield normalizeResponseView(view, conversationId);
       }
     },
@@ -612,8 +1195,14 @@ export function createFalAgentService(
       conversationId: string,
       signal?: AbortSignal,
     ): Promise<NormalizedAgentSnapshot> {
+      const directRun = directEditRuns.get(responseId);
+      if (directRun) {
+        return directRun.snapshot;
+      }
+
       const agent = clientProvider();
       const view = await agent.responses.retrieve(responseId, { signal });
+      await assertAuthorizedOperationsInView(view, agent, signal);
       return normalizeResponseView(view, conversationId);
     },
 
@@ -621,8 +1210,57 @@ export function createFalAgentService(
       responseId: string,
       conversationId: string,
       input: { inputRequestId: string; answer: AnswerSubmissionInput },
-      options: { idempotencyKey?: string; signal?: AbortSignal } = {},
+      answerOptions: { idempotencyKey?: string; signal?: AbortSignal } = {},
     ): Promise<NormalizedAgentSnapshot> {
+      const directRun = directEditRuns.get(responseId);
+      if (directRun) {
+        if (
+          input.answer.kind !== "approval" ||
+          input.inputRequestId !== directRun.approvalRequestId
+        ) {
+          throw new HttpError(400, "INVALID_INPUT_REQUEST", "Approval request was not found.");
+        }
+
+        const updatedInputs = directRun.snapshot.pendingInputs.map((req) =>
+          req.id === input.inputRequestId
+            ? {
+                ...req,
+                status:
+                  input.answer.kind === "approval" && input.answer.decision === "approve"
+                    ? ("answered" as const)
+                    : ("rejected" as const),
+              }
+            : req,
+        );
+
+        if (input.answer.decision === "reject") {
+          updateEditSnapshot(directRun, {
+            status: "completed",
+            phase: "finished",
+            outputText: `Image edit with ${directRun.editModel} was not run (cancelled by user).`,
+            pendingInputs: updatedInputs,
+            operations: directRun.snapshot.operations.map((op) => ({
+              ...op,
+              status: "cancelled",
+            })),
+            stopped: true,
+            terminal: true,
+          });
+          return directRun.snapshot;
+        }
+
+        updateEditSnapshot(directRun, {
+          status: "in_progress",
+          phase: "running",
+          outputText: `Approved image edit with ${directRun.editModel}. Starting...`,
+          pendingInputs: updatedInputs,
+          stopped: false,
+          terminal: false,
+        });
+        void executeDirectEditRun(directRun);
+        return directRun.snapshot;
+      }
+
       const agent = clientProvider();
       const view = await agent.responses.answer(
         responseId,
@@ -631,10 +1269,11 @@ export function createFalAgentService(
           answer: toSdkAnswer(input.answer),
         },
         {
-          idempotencyKey: options.idempotencyKey ?? randomUUID(),
-          signal: options.signal,
+          idempotencyKey: answerOptions.idempotencyKey ?? randomUUID(),
+          signal: answerOptions.signal,
         },
       );
+      await assertAuthorizedOperationsInView(view, agent, answerOptions.signal);
       return normalizeResponseView(view, conversationId);
     },
 
@@ -643,6 +1282,28 @@ export function createFalAgentService(
       conversationId: string,
       signal?: AbortSignal,
     ): Promise<NormalizedAgentSnapshot> {
+      const directRun = directEditRuns.get(responseId);
+      if (directRun) {
+        directRun.cancelled = true;
+        directRun.abortController.abort();
+        updateEditSnapshot(directRun, {
+          status: "cancelled",
+          phase: "finished",
+          outputText: "Image edit cancelled.",
+          operations: directRun.snapshot.operations.map((op) => ({
+            ...op,
+            status: op.status === "completed" ? "completed" : "cancelled",
+          })),
+          pendingInputs: directRun.snapshot.pendingInputs.map((req) => ({
+            ...req,
+            status: "cancelled",
+          })),
+          stopped: true,
+          terminal: true,
+        });
+        return directRun.snapshot;
+      }
+
       const agent = clientProvider();
       const view = await agent.responses.cancel(responseId, {
         idempotencyKey: randomUUID(),
@@ -652,9 +1313,23 @@ export function createFalAgentService(
     },
 
     async retrieveArtifact(artifactId: string, signal?: AbortSignal): Promise<NormalizedArtifact> {
+      const directArtifact = directEditArtifacts.get(artifactId);
+      if (directArtifact) {
+        return directArtifact;
+      }
       const agent = clientProvider();
       const artifact = await agent.artifacts.retrieve(artifactId, { signal });
       return normalizeArtifact(artifact);
+    },
+
+    abortConversationRuns(conversationId: string): void {
+      for (const [responseId, run] of directEditRuns.entries()) {
+        if (run.conversationId !== conversationId) continue;
+        run.cancelled = true;
+        run.abortController.abort();
+        notifyEditListeners(run);
+        directEditRuns.delete(responseId);
+      }
     },
   };
 }

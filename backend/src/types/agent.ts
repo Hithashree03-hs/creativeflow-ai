@@ -162,6 +162,8 @@ export interface ResolvedTurnAttachment {
   label: string;
   artifactId?: string;
   fileIndex?: number;
+  fileUrl?: string;
+  urlExpiresAt?: string | null;
   uploadId?: string;
   buffer?: Buffer;
   falStorageUrl?: string;

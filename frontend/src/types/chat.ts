@@ -31,10 +31,29 @@ export type ActiveServiceProvider = "cloudflare" | "fal" | "demo";
 
 export type CategoryFilter = "general" | "image" | "video";
 
+export interface FalAuthorizedModelInfo {
+  id: string;
+  label: string;
+  task: "text-to-image" | "image-editing";
+  isDefault: boolean;
+  pricingTier: "economical" | "higher";
+  pricingSummary: string;
+  pricingDisclosure: string;
+}
+
+export interface FalModelCatalog {
+  defaultTextModel: string;
+  defaultEditModel: string;
+  textModels: FalAuthorizedModelInfo[];
+  editModels: FalAuthorizedModelInfo[];
+  videoSupported: boolean;
+}
+
 export interface HealthStatus {
   status: string;
   service: string;
   falConfigured: boolean;
+  falModels?: FalModelCatalog;
   cloudflareConfigured?: boolean;
   cloudflareModel?: string;
   demoAvailable?: boolean;

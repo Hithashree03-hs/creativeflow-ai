@@ -102,6 +102,7 @@ export function AgentResponseCard({
                 key={artifact.id}
                 conversationId={conversationId}
                 artifact={artifact}
+                isDemoConversation={isDemoConversation}
                 onRetryTurn={() => void onRetryTurn(message)}
                 onUseAsInput={onUseArtifactAsInput}
               />

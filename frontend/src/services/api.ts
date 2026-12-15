@@ -319,6 +319,7 @@ export async function sendMessageStream(
     askWhenAmbiguous?: boolean;
     reviewBeforeGenerating?: boolean;
     provider?: LiveProvider;
+    falModel?: string;
     attachments?: AttachmentRef[];
     idempotencyKey?: string;
   },

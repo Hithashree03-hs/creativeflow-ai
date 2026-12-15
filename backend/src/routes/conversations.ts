@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { hasFalKey } from "../config/env.js";
+import {
+  resolveAuthorizedFalEditModel,
+  resolveAuthorizedFalTextModel,
+} from "../config/falModels.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { validateBody } from "../middleware/validate.js";
 import {
@@ -38,6 +42,7 @@ const sendMessageSchema = z.object({
   askWhenAmbiguous: z.boolean().optional(),
   reviewBeforeGenerating: z.boolean().optional(),
   provider: z.enum(["auto", "cloudflare", "fal"]).optional(),
+  falModel: z.string().trim().min(1).max(120).optional(),
   attachments: z.array(attachmentRefSchema).max(4).optional(),
   idempotencyKey: z.string().min(1).max(128).optional(),
 });
@@ -80,6 +85,7 @@ export function createConversationsRouter(
     providerPref: LiveProvider,
     prompt: string,
     hasAttachments: boolean,
+    hasExplicitFalModel: boolean,
   ): FalAgentService {
     // Video generation is never routed to Cloudflare; retain existing fal Agent SDK behavior.
     if (isVideoGenerationRequest(categoryHint, prompt)) {
@@ -91,7 +97,7 @@ export function createConversationsRouter(
         throw new HttpError(
           400,
           "CLOUDFLARE_UNSUPPORTED_EDIT",
-          "Cloudflare @cf/black-forest-labs/flux-1-schnell supports text-to-image only. Use Auto or fal Agent SDK to edit uploaded or generated images/videos.",
+          "Cloudflare @cf/black-forest-labs/flux-1-schnell supports text-to-image only. Switch to Auto or fal for authorized image editing (google/nano-banana-2.1/edit or openai/gpt-image-2/edit).",
         );
       }
       return agentService;
@@ -110,6 +116,10 @@ export function createConversationsRouter(
         );
       }
       return cloudflareService;
+    }
+
+    if (hasExplicitFalModel) {
+      return agentService;
     }
 
     if (cloudflareService && cloudflareService.isConfigured()) {
@@ -138,7 +148,10 @@ export function createConversationsRouter(
 
         if (useCloudflareOnCreate && cloudflareService) {
           falConversationId = await cloudflareService.createConversation(body.title);
-        } else if (hasFalKey()) {
+        } else if (
+          hasFalKey() &&
+          (body.categoryHint !== "video" || (agentService.isVideoSupported?.() ?? false))
+        ) {
           falConversationId = await agentService.createConversation(body.title);
         }
       }
@@ -211,6 +224,7 @@ export function createConversationsRouter(
       demoAgentService.abortConversationRuns(existing.id);
     } else {
       cloudflareService?.abortConversationRuns(existing.id);
+      agentService.abortConversationRuns?.(existing.id);
     }
     store.delete(existing.id);
     res.status(200).json({ id: existing.id, deleted: true });
@@ -308,6 +322,8 @@ export function createConversationsRouter(
             label: artifact.producedBy || (mediaType === "video" ? "Generated video" : "Generated image"),
             artifactId: artifact.id,
             fileIndex: ref.fileIndex,
+            fileUrl: file.url,
+            urlExpiresAt: file.urlExpiresAt,
             buffer: cfAsset?.buffer,
           });
           messageAttachments.push({
@@ -331,10 +347,32 @@ export function createConversationsRouter(
               providerPref,
               body.prompt,
               resolvedAttachments.length > 0,
+              Boolean(body.falModel),
             );
 
       const isFalTurn =
         activeService !== demoAgentService && activeService !== cloudflareService;
+      const hasVideoAttachment = resolvedAttachments.some((att) => att.mediaType === "video");
+      const isVideoTurn =
+        conversation.mode !== "demo" &&
+        (isVideoGenerationRequest(conversation.categoryHint, body.prompt) || hasVideoAttachment);
+
+      if (isFalTurn && isVideoTurn && !(activeService.isVideoSupported?.() ?? false)) {
+        activeService.assertConfigured?.();
+        throw new HttpError(
+          403,
+          "FAL_VIDEO_NOT_AUTHORIZED",
+          "Live video generation and video editing are coming in Version 2. Video models are not authorized on the current GoStudio fal API key; use Image Studio or switch to Demo Mode for sample video previews.",
+        );
+      }
+
+      if (isFalTurn && !isVideoTurn) {
+        if (resolvedAttachments.length > 0) {
+          resolveAuthorizedFalEditModel(body.falModel);
+        } else {
+          resolveAuthorizedFalTextModel(body.falModel);
+        }
+      }
 
       let falConversationId = conversation.falConversationId;
       if (!falConversationId || (isFalTurn && falConversationId.startsWith("cf_conv_"))) {
@@ -354,6 +392,7 @@ export function createConversationsRouter(
         aspectRatio: body.aspectRatio,
         askWhenAmbiguous: body.askWhenAmbiguous,
         reviewBeforeGenerating: body.reviewBeforeGenerating,
+        falModel: body.falModel,
         attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
         idempotencyKey: body.idempotencyKey,
         signal: abortController.signal,

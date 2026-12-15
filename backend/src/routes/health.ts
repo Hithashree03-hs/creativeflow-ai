@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { hasFalKey } from "../config/env.js";
+import { getPublicFalModelCatalog } from "../config/falModels.js";
 import {
   CLOUDFLARE_IMAGE_MODEL,
   defaultCloudflareImageService,
@@ -21,11 +22,16 @@ export function createHealthRouter(
   router.get("/", (_req, res) => {
     const falConfigured = hasFalKey();
     const cloudflareConfigured = Boolean(cloudflareService && cloudflareService.isConfigured());
+    const falModels = getPublicFalModelCatalog();
 
     res.status(200).json({
       status: "ok",
       service: "creativeflow-backend",
       falConfigured,
+      falModels: {
+        ...falModels,
+        videoSupported: agentService.isVideoSupported ? agentService.isVideoSupported() : false,
+      },
       cloudflareConfigured,
       cloudflareModel: CLOUDFLARE_IMAGE_MODEL,
       demoAvailable: true,

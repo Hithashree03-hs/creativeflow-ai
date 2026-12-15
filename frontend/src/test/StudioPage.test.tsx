@@ -1467,7 +1467,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
   it("supports uploading reference images and reusing generated artifacts for image/video editing", async () => {
     const convId = "77777777-7777-4777-8777-777777777777";
-    const sentPayloads: Array<{ prompt: string; attachments?: unknown[] }> = [];
+    const sentPayloads: Array<{ prompt: string; falModel?: string; attachments?: unknown[] }> = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1526,6 +1526,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
         const body = JSON.parse(String(init?.body)) as {
           prompt: string;
+          falModel?: string;
           attachments?: unknown[];
         };
         sentPayloads.push(body);
@@ -1582,24 +1583,35 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
                   phase: "finished",
                   sequenceNumber: 2,
                   outputText:
-                    turn === 1 ? "Styled uploaded sketch." : "Animated generated image.",
+                    turn === 1 ? "Styled uploaded sketch." : "Refined studio mug colors.",
                   planSummary: null,
-                  operations: [],
+                  operations: [
+                    {
+                      id: `op_edit_${turn}`,
+                      kind: "fal.image_edit",
+                      name:
+                        turn === 1 ? "google/nano-banana-2.1/edit" : "openai/gpt-image-2/edit",
+                      status: "completed",
+                      artifactIds: [turn === 1 ? "art_edit_1" : "art_edit_2"],
+                      error: null,
+                    },
+                  ],
                   activities: [],
                   artifacts: [
                     {
                       id: turn === 1 ? "art_edit_1" : "art_edit_2",
                       kind: "media",
-                      mediaType: turn === 1 ? "image" : "video",
-                      producedBy: turn === 1 ? "fal-ai/flux-kontext" : "fal-ai/kling-video",
+                      mediaType: "image",
+                      producedBy:
+                        turn === 1 ? "google/nano-banana-2.1/edit" : "openai/gpt-image-2/edit",
                       files: [
                         {
                           role: "primary",
                           url:
                             turn === 1
                               ? "https://v3.fal.media/files/edited/mug.png"
-                              : "https://v3.fal.media/files/edited/mug.mp4",
-                          mimeType: turn === 1 ? "image/png" : "video/mp4",
+                              : "https://v3.fal.media/files/edited/mug-warm.png",
+                          mimeType: "image/png",
                           urlExpiresAt: null,
                         },
                       ],
@@ -1632,7 +1644,14 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     fireEvent.change(fileInput, { target: { files: [file] } });
 
     expect(await screen.findByText("sketch.png")).toBeInTheDocument();
-    expect(screen.getByText("Edit: fal Agent SDK")).toBeInTheDocument();
+    expect(screen.getByText("Edit: Direct fal Model")).toBeInTheDocument();
+
+    const editModelSelect = screen.getByLabelText("fal image editing model") as HTMLSelectElement;
+    expect(Array.from(editModelSelect.options).map((o) => o.value)).toEqual([
+      "google/nano-banana-2.1/edit",
+      "openai/gpt-image-2/edit",
+    ]);
+    expect(editModelSelect.value).toBe("google/nano-banana-2.1/edit");
 
     // Send edit prompt with uploaded image
     fireEvent.change(screen.getByLabelText("Creative prompt"), {
@@ -1641,23 +1660,29 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     fireEvent.click(screen.getByLabelText("Send prompt"));
 
     expect(await screen.findByText("Styled uploaded sketch.")).toBeInTheDocument();
+    expect(screen.getByText("Direct fal Edit Endpoint")).toBeInTheDocument();
     expect(sentPayloads[0]).toMatchObject({
       prompt: "Turn this sketch into a photorealistic ceramic mug",
+      falModel: "google/nano-banana-2.1/edit",
       attachments: [{ kind: "upload", id: "upl_img_1" }],
     });
 
-    // Click "Edit / Animate" on generated image artifact to attach it to Turn 2
-    fireEvent.click(screen.getByRole("button", { name: /Edit \/ Animate/i }));
+    // Click "Edit Image" on generated image artifact and switch to openai/gpt-image-2/edit for Turn 2
+    fireEvent.click(screen.getByRole("button", { name: /Edit Image/i }));
     expect(await screen.findByText("Generated reference")).toBeInTheDocument();
 
+    fireEvent.change(screen.getByLabelText("fal image editing model"), {
+      target: { value: "openai/gpt-image-2/edit" },
+    });
     fireEvent.change(screen.getByLabelText("Creative prompt"), {
-      target: { value: "Animate this mug with rising steam" },
+      target: { value: "Warm up the studio lighting" },
     });
     fireEvent.click(screen.getByLabelText("Send prompt"));
 
-    expect(await screen.findByText("Animated generated image.")).toBeInTheDocument();
+    expect(await screen.findByText("Refined studio mug colors.")).toBeInTheDocument();
     expect(sentPayloads[1]).toMatchObject({
-      prompt: "Animate this mug with rising steam",
+      prompt: "Warm up the studio lighting",
+      falModel: "openai/gpt-image-2/edit",
       attachments: [{ kind: "artifact", id: "art_edit_1", fileIndex: 0 }],
     });
   });
@@ -1783,5 +1808,209 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(await screen.findByText("Turn 2 generated.")).toBeInTheDocument();
 
     expect(sentProviders).toEqual(["fal", "auto"]);
+  });
+
+  it("enforces authorized fal model selector, discloses higher pricing before selection, and shows Video Version 2 Coming Soon", async () => {
+    const convId = "99999999-9999-4999-8999-999999999999";
+    const sentModels: Array<string | undefined> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          falModels: {
+            defaultTextModel: "fal-ai/flux/schnell",
+            defaultEditModel: "google/nano-banana-2.1/edit",
+            videoSupported: false,
+            textModels: [
+              {
+                id: "fal-ai/flux/schnell",
+                label: "FLUX.1 [schnell]",
+                task: "text-to-image",
+                isDefault: true,
+                pricingTier: "economical",
+                pricingSummary: "$0.003 / megapixel",
+                pricingDisclosure: "Economical default ($0.003/MP).",
+              },
+              {
+                id: "fal-ai/flux/dev",
+                label: "FLUX.1 [dev]",
+                task: "text-to-image",
+                isDefault: false,
+                pricingTier: "higher",
+                pricingSummary: "$0.025 / megapixel (~8.3x FLUX.1 schnell)",
+                pricingDisclosure: "Higher cost: $0.025/MP (~8.3x FLUX.1 [schnell]).",
+              },
+              {
+                id: "google/nano-banana-2.1",
+                label: "Nano Banana 2.1",
+                task: "text-to-image",
+                isDefault: false,
+                pricingTier: "higher",
+                pricingSummary: "Token-billed (~$0.04+/image at 1K)",
+                pricingDisclosure: "Higher cost: token-billed ($1.764/1M in, $35.294/1M img out).",
+              },
+              {
+                id: "openai/gpt-image-2",
+                label: "GPT Image 2",
+                task: "text-to-image",
+                isDefault: false,
+                pricingTier: "higher",
+                pricingSummary: "Token-billed ($5–$8/1M in, $30/1M img out)",
+                pricingDisclosure: "Highest cost tier ($5–$8/1M in, $30/1M img out).",
+              },
+            ],
+            editModels: [
+              {
+                id: "google/nano-banana-2.1/edit",
+                label: "Nano Banana 2.1 Edit",
+                task: "image-editing",
+                isDefault: true,
+                pricingTier: "higher",
+                pricingSummary: "Token-billed (~$0.041 / 1K edit)",
+                pricingDisclosure: "Higher cost than FLUX.1 [schnell].",
+              },
+              {
+                id: "openai/gpt-image-2/edit",
+                label: "GPT Image 2 Edit",
+                task: "image-editing",
+                isDefault: false,
+                pricingTier: "higher",
+                pricingSummary: "Token-billed ($5–$8/1M in, $30/1M img out)",
+                pricingDisclosure: "Highest cost tier.",
+              },
+            ],
+          },
+          nodeVersion: "v22.20.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse(
+          {
+            conversation: {
+              id: convId,
+              mode: "live",
+              provider: "fal",
+              falConversationId: "fal_conv_models",
+              title: "New Creative Session",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${convId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { prompt: string; falModel?: string };
+        sentModels.push(body.falModel);
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: convId,
+                falConversationId: "fal_conv_models",
+                title: "Model test",
+                userMessage: {
+                  id: "u_m_1",
+                  role: "user",
+                  text: body.prompt,
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: "ast_m_1",
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "ast_m_1",
+                snapshot: {
+                  responseId: "resp_m_1",
+                  conversationId: convId,
+                  falConversationId: "fal_conv_models",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: `Generated with ${body.falModel}`,
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [],
+                  finalArtifactIds: [],
+                  pendingInputs: [],
+                  error: null,
+                  provider: "fal",
+                  isDemo: false,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    // Switch live provider to fal Agent SDK -> model selector appears defaulted to fal-ai/flux/schnell
+    const providerSelect = (await screen.findByLabelText(
+      "Image generation provider",
+    )) as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: "fal" } });
+
+    const modelSelect = screen.getByLabelText("fal text-to-image model") as HTMLSelectElement;
+    expect(modelSelect.value).toBe("fal-ai/flux/schnell");
+    const optionValues = Array.from(modelSelect.options).map((o) => o.value);
+    expect(optionValues).toEqual([
+      "fal-ai/flux/schnell",
+      "fal-ai/flux/dev",
+      "google/nano-banana-2.1",
+      "openai/gpt-image-2",
+    ]);
+    expect(optionValues).not.toContain("google/nano-banana-3");
+
+    // Pricing disclosure for higher-cost options is visible BEFORE switching away from schnell
+    expect(screen.getByText(/Economical default \(fal-ai\/flux\/schnell\):/i)).toBeInTheDocument();
+    expect(screen.getByText(/Higher-cost options before switching/i)).toBeInTheDocument();
+
+    // Selecting a higher-cost model displays its higher-cost disclosure and sends that model
+    fireEvent.change(modelSelect, { target: { value: "fal-ai/flux/dev" } });
+    expect(screen.getByText(/Higher-cost model selected \(fal-ai\/flux\/dev\)/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Minimalist glass sphere" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Generated with fal-ai/flux/dev")).toBeInTheDocument();
+    expect(sentModels).toEqual(["fal-ai/flux/dev"]);
+
+    // Switching to Video Studio shows Version 2 / Coming Soon notice and disables live video submit
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send prompt" })).toBeDisabled();
+    expect(screen.getByText("Coming Soon (V2)")).toBeInTheDocument();
   });
 });

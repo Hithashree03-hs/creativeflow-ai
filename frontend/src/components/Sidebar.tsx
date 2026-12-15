@@ -131,6 +131,11 @@ export function Sidebar({
             >
               <Video className="h-4 w-4 text-cyan-400" />
               <span>Video generation</span>
+              {executionMode === "live" ? (
+                <span className="ml-auto rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-cyan-200 uppercase">
+                  V2
+                </span>
+              ) : null}
             </button>
           </nav>
         </div>

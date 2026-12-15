@@ -87,8 +87,9 @@ export function WelcomeScreen({
           Describe what you want to create.
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-zinc-400 sm:text-base">
-          CreativeFlow AI generates images via Cloudflare Workers AI or the fal Agent SDK, plans
-          multi-step shots, and refines images and videos across follow-up turns.
+          CreativeFlow AI generates and edits images via Cloudflare Workers AI or the six
+          authorized fal models (with <code>fal-ai/flux/schnell</code> as the economical fal
+          default); live video generation is planned for Version 2.
         </p>
 
         <div className="mt-6 inline-flex rounded-xl border border-zinc-800 bg-zinc-900/70 p-1 text-xs">
@@ -145,6 +146,65 @@ export function WelcomeScreen({
             Return to Live Mode
           </button>
         </div>
+      ) : activeCategory === "video" && health && !health.falConfigured ? (
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-medium">Video generation requires FAL_KEY</p>
+                <span className="rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                  Version 2 · Coming Soon
+                </span>
+              </div>
+              <p className="mt-0.5 text-amber-300/90">
+                Live video generation is planned for <strong>Version 2</strong> (Cloudflare Workers AI
+                is image-only and no live video endpoints are enabled without paid fal video
+                access). Switch to <strong>Demo Mode</strong> to preview sample video workflows.
+              </p>
+            </div>
+          </div>
+          {health.demoAvailable ? (
+            <button
+              type="button"
+              onClick={onEnterDemoMode}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-3 py-1.5 font-medium text-indigo-100 transition hover:bg-indigo-500/30"
+            >
+              <PlayCircle className="h-3.5 w-3.5" />
+              Try Demo Mode
+            </button>
+          ) : null}
+        </div>
+      ) : activeCategory === "video" && health && !(health.falModels?.videoSupported ?? false) ? (
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-4 text-xs text-cyan-100">
+          <div className="flex items-start gap-3">
+            <Film className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold">Video Generation — Version 2 (Coming Soon)</p>
+                <span className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                  403 Restricted on Current Key
+                </span>
+              </div>
+              <p className="mt-1 text-cyan-200/90">
+                The GoStudio fal API key authorizes the six image generation/editing models only;
+                video endpoints return HTTP 403 and are disabled in Live Mode (Cloudflare is never
+                substituted for video). Use <strong>Image Studio</strong> for live generation/edits
+                or switch to <strong>Demo Mode</strong> to walk through sample video workflows.
+              </p>
+            </div>
+          </div>
+          {health.demoAvailable ? (
+            <button
+              type="button"
+              onClick={onEnterDemoMode}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/20 px-3 py-1.5 font-medium text-indigo-100 transition hover:bg-indigo-500/30"
+            >
+              <PlayCircle className="h-3.5 w-3.5" />
+              Try Demo Mode
+            </button>
+          ) : null}
+        </div>
       ) : health && health.cloudflareConfigured && (activeCategory !== "video" && liveProvider !== "fal") ? (
         <div className="mt-6 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-100">
           <div className="flex items-start gap-3">
@@ -166,31 +226,13 @@ export function WelcomeScreen({
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <p className="font-medium">
-                {health.cloudflareConfigured && activeCategory === "video"
-                  ? "Video generation requires FAL_KEY"
-                  : "FAL_KEY is not configured yet"}
-              </p>
+              <p className="font-medium">FAL_KEY is not configured yet</p>
               <p className="mt-0.5 text-amber-300/90">
-                {health.cloudflareConfigured && activeCategory === "video" ? (
-                  <>
-                    Live video generation and uploaded image/video editing use the official{" "}
-                    <code className="rounded bg-black/30 px-1 py-0.5">@fal-ai/client</code> Agent
-                    SDK (no verified free generative text-to-video API is available without paid
-                    credits). Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>
-                    -preset <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> to{" "}
-                    <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> for Live
-                    video generation.
-                  </>
-                ) : (
-                  <>
-                    Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
-                    <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> or Cloudflare
-                    Workers AI credentials to{" "}
-                    <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and
-                    restart the backend before submitting Live generation prompts.
-                  </>
-                )}
+                Add an <code className="rounded bg-black/30 px-1 py-0.5">AGENT</code>-preset{" "}
+                <code className="rounded bg-black/30 px-1 py-0.5">FAL_KEY</code> or Cloudflare
+                Workers AI credentials to{" "}
+                <code className="rounded bg-black/30 px-1 py-0.5">backend/.env</code> and restart
+                the backend before submitting Live generation prompts.
               </p>
             </div>
           </div>
@@ -248,9 +290,18 @@ export function WelcomeScreen({
                   )}
                   {example.title}
                 </span>
-                <span className="rounded-md border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                  {example.aspectHint}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {example.category === "video" &&
+                  executionMode === "live" &&
+                  !(health?.falModels?.videoSupported ?? false) ? (
+                    <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-200">
+                      V2 · Demo
+                    </span>
+                  ) : null}
+                  <span className="rounded-md border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                    {example.aspectHint}
+                  </span>
+                </div>
               </div>
               <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-zinc-400">
                 {example.prompt}

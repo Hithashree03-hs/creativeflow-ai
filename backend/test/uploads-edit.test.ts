@@ -153,10 +153,11 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
   }
 });
 
-test("fal Agent SDK receives uploaded image/video and artifact references for image and video editing", async () => {
+test("Uploaded image and artifact editing uses only authorized edit models and blocks live video editing", async () => {
   const store = new InMemoryConversationStore();
   const uploadedBlobs: Array<{ type: string; size: number }> = [];
-  const recordedInputs: unknown[] = [];
+  const subscribeCalls: Array<{ endpointId: string; input: Record<string, unknown> }> = [];
+  let agentCreateCalls = 0;
   let uploadCounter = 0;
 
   const mockAgent = {
@@ -164,46 +165,9 @@ test("fal Agent SDK receives uploaded image/video and artifact references for im
       create: async () => ({ id: "fal_conv_edit", title: null, active_response_ids: [] }),
     },
     responses: {
-      create: async (req: { input: unknown }) => {
-        recordedInputs.push(req.input);
-        return {
-          id: `resp_edit_${recordedInputs.length}`,
-          status: "completed",
-          output: [],
-          error: null,
-          usage: null,
-          fal: {
-            conversation_id: "fal_conv_edit",
-            phase: "finished",
-            sequence_number: 1,
-            pending_input_ids: [],
-            final_artifact_ids: ["art_edited_1"],
-          },
-          output_text: "Edited media ready.",
-          artifacts: [
-            {
-              id: "art_edited_1",
-              type: "fal.artifact",
-              kind: "media",
-              media_type: "image",
-              revision: 1,
-              produced_by: "fal-ai/flux-kontext",
-              files: [
-                {
-                  role: "primary",
-                  url: "https://v3.fal.media/files/edited/out.png",
-                  mime_type: "image/png",
-                  url_expires_at: null,
-                },
-              ],
-            },
-          ],
-          final_artifacts: [],
-          pending_inputs: [],
-        };
-      },
-      stream: async function* () {
-        // Immediate completion returned from create()
+      create: async () => {
+        agentCreateCalls += 1;
+        throw new Error("Agent responses.create must not be used for uploaded-image or blocked video edits");
       },
     },
   } as unknown as AgentClient;
@@ -214,6 +178,21 @@ test("fal Agent SDK receives uploaded image/video and artifact references for im
       uploadCounter += 1;
       uploadedBlobs.push({ type: blob.type, size: blob.size });
       return `https://v3.fal.media/uploads/file_${uploadCounter}`;
+    },
+    () => async (endpointId, options) => {
+      subscribeCalls.push({ endpointId, input: options.input });
+      const idx = subscribeCalls.length;
+      return {
+        requestId: `req_edit_${idx}`,
+        data: {
+          images: [
+            {
+              url: `https://v3b.fal.media/files/edited/out_${idx}.png`,
+              content_type: "image/png",
+            },
+          ],
+        },
+      };
     },
   );
 
@@ -293,12 +272,29 @@ test("fal Agent SDK receives uploaded image/video and artifact references for im
     const cfRejectJson = (await cfRejectRes.json()) as { error: { code: string } };
     assert.equal(cfRejectJson.error.code, "CLOUDFLARE_UNSUPPORTED_EDIT");
 
-    // 3. Edit using uploaded image + Cloudflare artifact in "auto" mode -> routes to fal Agent SDK & uploads both to fal storage
+    // Unauthorized edit model is rejected before uploading or calling fal
+    const badModelRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "Change background to forest",
+        falModel: "google/nano-banana-3/edit",
+        attachments: [{ kind: "upload", id: imgAttachment.id }],
+      }),
+    });
+    assert.equal(badModelRes.status, 400);
+    const badModelJson = (await badModelRes.json()) as { error: { code: string } };
+    assert.equal(badModelJson.error.code, "FAL_MODEL_NOT_AUTHORIZED");
+    assert.equal(uploadedBlobs.length, 0);
+    assert.equal(subscribeCalls.length, 0);
+
+    // 3. Edit using uploaded image + Cloudflare artifact in "auto" mode -> defaults to google/nano-banana-2.1/edit
     const editRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Combine both styles on marble",
+        aspectRatio: "1:1",
         attachments: [
           { kind: "upload", id: imgAttachment.id },
           { kind: "artifact", id: cfArtifactId, fileIndex: 0 },
@@ -307,72 +303,76 @@ test("fal Agent SDK receives uploaded image/video and artifact references for im
     });
     assert.equal(editRes.status, 200);
     const editFrames = parseSseFrames(await editRes.text());
+    const editDone = editFrames[editFrames.length - 1].data.snapshot as {
+      artifacts: Array<{ id: string; producedBy: string }>;
+    };
     assert.equal(editFrames[editFrames.length - 1].event, "done");
+    assert.equal(editDone.artifacts[0].producedBy, "google/nano-banana-2.1/edit");
 
     assert.equal(uploadedBlobs.length, 2);
-    assert.deepEqual(recordedInputs[0], [
-      {
-        role: "user",
-        content: [
-          { type: "input_image", image_url: "https://v3.fal.media/uploads/file_1" },
-          { type: "input_image", image_url: "https://v3.fal.media/uploads/file_2" },
-          { type: "input_text", text: "Combine both styles on marble" },
-        ],
-      },
-    ]);
+    assert.equal(subscribeCalls.length, 1);
+    assert.equal(subscribeCalls[0].endpointId, "google/nano-banana-2.1/edit");
+    assert.deepEqual(subscribeCalls[0].input, {
+      prompt: "Combine both styles on marble",
+      image_urls: ["https://v3.fal.media/uploads/file_1", "https://v3.fal.media/uploads/file_2"],
+      num_images: 1,
+      resolution: "1K",
+      aspect_ratio: "1:1",
+    });
 
-    // 4. Follow-up referencing fal artifact + uploaded video passes fal.input_artifact and input_file
+    // 4. Follow-up referencing edited fal artifact + cached upload using openai/gpt-image-2/edit
+    const editedArtifactId = editDone.artifacts[0].id;
+    const reuseRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "Make the mug darker",
+        falModel: "openai/gpt-image-2/edit",
+        aspectRatio: "4:3",
+        attachments: [
+          { kind: "artifact", id: editedArtifactId, fileIndex: 0 },
+          { kind: "upload", id: imgAttachment.id },
+        ],
+      }),
+    });
+    assert.equal(reuseRes.status, 200);
+    const reuseFrames = parseSseFrames(await reuseRes.text());
+    const reuseDone = reuseFrames[reuseFrames.length - 1].data.snapshot as {
+      artifacts: Array<{ producedBy: string }>;
+    };
+    assert.equal(reuseDone.artifacts[0].producedBy, "openai/gpt-image-2/edit");
+
+    // Re-using uploaded image did not trigger a duplicate upload
+    assert.equal(uploadedBlobs.length, 2);
+    assert.equal(subscribeCalls.length, 2);
+    assert.equal(subscribeCalls[1].endpointId, "openai/gpt-image-2/edit");
+    assert.deepEqual(subscribeCalls[1].input, {
+      prompt: "Make the mug darker",
+      image_urls: [
+        "https://v3b.fal.media/files/edited/out_1.png",
+        "https://v3.fal.media/uploads/file_1",
+      ],
+      num_images: 1,
+      image_size: "landscape_4_3",
+    });
+
+    // 5. Video upload attachment is blocked in Live Mode (Version 2 / Coming Soon) without invoking fal
     const videoEditRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Overlay the edited mug onto the video clip",
         attachments: [
-          { kind: "artifact", id: "art_edited_1", fileIndex: 0 },
+          { kind: "artifact", id: editedArtifactId, fileIndex: 0 },
           { kind: "upload", id: vidAttachment.id },
         ],
       }),
     });
-    assert.equal(videoEditRes.status, 200);
-    await videoEditRes.text();
-
-    assert.equal(uploadedBlobs.length, 3);
-    assert.deepEqual(recordedInputs[1], [
-      {
-        role: "user",
-        content: [
-          { type: "fal.input_artifact", artifact_id: "art_edited_1", revision: 1 },
-          {
-            type: "input_file",
-            file_url: "https://v3.fal.media/uploads/file_3",
-            mime_type: "video/mp4",
-          },
-          { type: "input_text", text: "Overlay the edited mug onto the video clip" },
-        ],
-      },
-    ]);
-
-    // 5. Re-using the same uploaded image caches its fal storage URL instead of uploading again
-    const reuseRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt: "Make the mug darker",
-        attachments: [{ kind: "upload", id: imgAttachment.id }],
-      }),
-    });
-    assert.equal(reuseRes.status, 200);
-    await reuseRes.text();
-    assert.equal(uploadedBlobs.length, 3);
-    assert.deepEqual(recordedInputs[2], [
-      {
-        role: "user",
-        content: [
-          { type: "input_image", image_url: "https://v3.fal.media/uploads/file_1" },
-          { type: "input_text", text: "Make the mug darker" },
-        ],
-      },
-    ]);
+    assert.equal(videoEditRes.status, 403);
+    const videoErr = (await videoEditRes.json()) as { error: { code: string } };
+    assert.equal(videoErr.error.code, "FAL_VIDEO_NOT_AUTHORIZED");
+    assert.equal(agentCreateCalls, 0);
+    assert.equal(subscribeCalls.length, 2);
   } finally {
     server.close();
   }

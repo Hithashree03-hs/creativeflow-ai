@@ -122,16 +122,44 @@ function parseSseFrames(raw: string): Array<{ event: string; data: Record<string
   return frames;
 }
 
-test("GET /api/health returns service status without exposing credentials", async () => {
+test("GET /api/health returns service status and authorized fal model catalog without exposing credentials", async () => {
   await withServer({}, undefined, async (baseUrl) => {
     const res = await fetch(`${baseUrl}/api/health`);
     assert.equal(res.status, 200);
-    const json = (await res.json()) as Record<string, unknown>;
+    const json = (await res.json()) as {
+      status: string;
+      service: string;
+      demoAvailable: boolean;
+      falConfigured: unknown;
+      falModels: {
+        defaultTextModel: string;
+        defaultEditModel: string;
+        videoSupported: boolean;
+        textModels: Array<{ id: string }>;
+        editModels: Array<{ id: string }>;
+      };
+    };
     assert.equal(json.status, "ok");
     assert.equal(json.service, "creativeflow-backend");
     assert.equal(json.demoAvailable, true);
     assert.equal(typeof json.falConfigured, "boolean");
     assert.equal("falKey" in json, false);
+    assert.equal(json.falModels.defaultTextModel, "fal-ai/flux/schnell");
+    assert.equal(json.falModels.defaultEditModel, "google/nano-banana-2.1/edit");
+    assert.equal(json.falModels.videoSupported, false);
+    assert.deepEqual(
+      json.falModels.textModels.map((m) => m.id),
+      [
+        "fal-ai/flux/schnell",
+        "fal-ai/flux/dev",
+        "google/nano-banana-2.1",
+        "openai/gpt-image-2",
+      ],
+    );
+    assert.deepEqual(
+      json.falModels.editModels.map((m) => m.id),
+      ["google/nano-banana-2.1/edit", "openai/gpt-image-2/edit"],
+    );
   });
 });
 
@@ -472,11 +500,11 @@ test("Clarification answers, approval decisions, and cancellation flow through S
     },
     undefined,
     async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "video" });
+      const conv = store.create({ categoryHint: "image" });
       const msgRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Make a coastal video", askWhenAmbiguous: true }),
+        body: JSON.stringify({ prompt: "Make a coastal studio photo", askWhenAmbiguous: true }),
       });
       assert.equal(msgRes.status, 200);
       const frames = parseSseFrames(await msgRes.text());

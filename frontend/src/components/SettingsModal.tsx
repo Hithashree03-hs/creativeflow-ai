@@ -1,5 +1,10 @@
 import { useEffect } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from "lucide-react";
+import {
+  DEFAULT_FAL_EDIT_MODEL,
+  DEFAULT_FAL_TEXT_MODEL,
+  resolveFalCatalog,
+} from "../config/falModels";
 import type {
   AgentAuthStatus,
   AspectRatioPreference,
@@ -17,6 +22,10 @@ interface SettingsModalProps {
   executionMode: ExecutionMode;
   liveProvider?: LiveProvider;
   onChangeLiveProvider?: (provider: LiveProvider) => void;
+  falTextModel?: string;
+  onChangeFalTextModel?: (modelId: string) => void;
+  falEditModel?: string;
+  onChangeFalEditModel?: (modelId: string) => void;
   onSwitchMode: (mode: ExecutionMode) => void;
   health: HealthStatus | null;
   agentAuth: AgentAuthStatus | null;
@@ -47,6 +56,10 @@ export function SettingsModal({
   executionMode,
   liveProvider = "auto",
   onChangeLiveProvider,
+  falTextModel = DEFAULT_FAL_TEXT_MODEL,
+  onChangeFalTextModel,
+  falEditModel = DEFAULT_FAL_EDIT_MODEL,
+  onChangeFalEditModel,
   onSwitchMode,
   health,
   agentAuth,
@@ -68,6 +81,8 @@ export function SettingsModal({
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const falCatalog = resolveFalCatalog(health?.falModels);
 
   return (
     <div
@@ -204,10 +219,91 @@ export function SettingsModal({
                 onChange={(e) => onChangeLiveProvider(e.target.value as LiveProvider)}
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 focus:border-violet-500 focus:outline-none"
               >
-                <option value="auto">Auto (Cloudflare for images when configured, fal for video)</option>
+                <option value="auto">Auto (Cloudflare for images when configured, fal for edits)</option>
                 <option value="cloudflare">Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell)</option>
                 <option value="fal">fal Agent SDK</option>
               </select>
+            </div>
+          ) : null}
+
+          {executionMode === "live" && onChangeFalTextModel && onChangeFalEditModel ? (
+            <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
+              <div>
+                <p className="font-medium text-zinc-200">Authorized fal Image Models &amp; Pricing</p>
+                <p className="mt-0.5 text-[11px] text-zinc-400">
+                  Restricted to the six GoStudio-authorized endpoints.{" "}
+                  <code>fal-ai/flux/schnell</code> is the economical default; other models carry
+                  higher per-image or token-based costs. Video models remain{" "}
+                  <span className="text-cyan-300">Version 2 · Coming Soon</span>.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-fal-text-model"
+                  className="block text-[11px] font-medium text-zinc-300"
+                >
+                  Text-to-Image Model (fal Agent SDK)
+                </label>
+                <select
+                  id="settings-fal-text-model"
+                  value={falTextModel}
+                  onChange={(e) => onChangeFalTextModel(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-violet-500 focus:outline-none"
+                >
+                  {falCatalog.textModels.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label} ({model.id}) · {model.pricingSummary}
+                      {model.isDefault ? " (Economical default)" : " (Higher cost)"}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  {(
+                    falCatalog.textModels.find((m) => m.id === falTextModel) ??
+                    falCatalog.textModels[0]
+                  )?.pricingDisclosure}
+                  {falTextModel === falCatalog.defaultTextModel
+                    ? " Higher-cost alternatives: fal-ai/flux/dev ($0.025/MP, ~8.3x), google/nano-banana-2.1 (~$0.04+/img), openai/gpt-image-2 ($5–$8/1M in · $30/1M img out)."
+                    : ""}
+                </p>
+                {health?.cloudflareConfigured && liveProvider !== "fal" ? (
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Used when Live Image Provider is set to <span className="text-zinc-300">fal Agent SDK</span>{" "}
+                    (currently set to <span className="text-zinc-300">{liveProvider}</span>).
+                  </p>
+                ) : null}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-fal-edit-model"
+                  className="block text-[11px] font-medium text-zinc-300"
+                >
+                  Uploaded / Artifact Image Editing Model (Direct fal Endpoint)
+                </label>
+                <select
+                  id="settings-fal-edit-model"
+                  value={falEditModel}
+                  onChange={(e) => onChangeFalEditModel(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-violet-500 focus:outline-none"
+                >
+                  {falCatalog.editModels.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label} ({model.id}) · {model.pricingSummary}
+                      {model.isDefault ? " (Default · higher cost)" : " (Highest cost)"}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  {(
+                    falCatalog.editModels.find((m) => m.id === falEditModel) ??
+                    falCatalog.editModels[0]
+                  )?.pricingDisclosure}{" "}
+                  Runs directly via the selected authorized <code>/edit</code> endpoint inside the
+                  studio workflow (not Agent SDK auto-selection).
+                </p>
+              </div>
             </div>
           ) : null}
 

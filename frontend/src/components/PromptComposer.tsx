@@ -1,9 +1,15 @@
 import { useEffect, useRef, type ChangeEvent, type DragEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Film, Loader2, Paperclip, Square, X } from "lucide-react";
+import { AlertTriangle, ArrowUp, Film, Info, Loader2, Paperclip, Square, X } from "lucide-react";
+import {
+  DEFAULT_FAL_EDIT_MODEL,
+  DEFAULT_FAL_TEXT_MODEL,
+  resolveFalCatalog,
+} from "../config/falModels";
 import { resolveMediaUrl } from "../services/api";
 import type {
   AspectRatioPreference,
   ExecutionMode,
+  FalModelCatalog,
   LiveProvider,
   MessageAttachment,
 } from "../types/chat";
@@ -16,6 +22,12 @@ interface PromptComposerProps {
   executionMode?: ExecutionMode;
   liveProvider?: LiveProvider;
   onLiveProviderChange?: (provider: LiveProvider) => void;
+  falConfigured?: boolean;
+  falModelCatalog?: FalModelCatalog;
+  falTextModel?: string;
+  onFalTextModelChange?: (modelId: string) => void;
+  falEditModel?: string;
+  onFalEditModelChange?: (modelId: string) => void;
   cloudflareConfigured?: boolean;
   isVideoCategory?: boolean;
   attachments?: MessageAttachment[];
@@ -46,6 +58,12 @@ export function PromptComposer({
   executionMode = "live",
   liveProvider = "auto",
   onLiveProviderChange,
+  falConfigured = false,
+  falModelCatalog,
+  falTextModel = DEFAULT_FAL_TEXT_MODEL,
+  onFalTextModelChange,
+  falEditModel = DEFAULT_FAL_EDIT_MODEL,
+  onFalEditModelChange,
   cloudflareConfigured = false,
   isVideoCategory = false,
   attachments = [],
@@ -68,10 +86,17 @@ export function PromptComposer({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [value]);
 
+  const catalog = resolveFalCatalog(falModelCatalog);
+  const videoSupported = catalog.videoSupported;
+  const hasAttachments = attachments.length > 0;
+  const hasVideoAttachment = attachments.some((att) => att.mediaType === "video");
+  const isVideoLiveBlocked =
+    executionMode === "live" && !videoSupported && (isVideoCategory || hasVideoAttachment);
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (!isStreaming && !isUploadingAttachment && value.trim().length > 0) {
+      if (!isStreaming && !isUploadingAttachment && !isVideoLiveBlocked && value.trim().length > 0) {
         onSubmit();
       }
     }
@@ -93,8 +118,8 @@ export function PromptComposer({
   };
 
   const isSubmitDisabled =
-    isStreaming || isUploadingAttachment || value.trim().length === 0;
-  const hasAttachments = attachments.length > 0;
+    isStreaming || isUploadingAttachment || isVideoLiveBlocked || value.trim().length === 0;
+
   const isCloudflareFollowUp =
     executionMode === "live" &&
     !isVideoCategory &&
@@ -102,6 +127,25 @@ export function PromptComposer({
     liveProvider !== "fal" &&
     cloudflareConfigured &&
     hasConversation;
+
+  const showFalTextSelector =
+    executionMode === "live" &&
+    !isVideoCategory &&
+    !hasAttachments &&
+    Boolean(onFalTextModelChange) &&
+    (liveProvider === "fal" || (!cloudflareConfigured && falConfigured));
+
+  const showFalEditSelector =
+    executionMode === "live" &&
+    !isVideoCategory &&
+    hasAttachments &&
+    !hasVideoAttachment &&
+    Boolean(onFalEditModelChange);
+
+  const selectedTextModelInfo =
+    catalog.textModels.find((m) => m.id === falTextModel) ?? catalog.textModels[0];
+  const selectedEditModelInfo =
+    catalog.editModels.find((m) => m.id === falEditModel) ?? catalog.editModels[0];
 
   return (
     <div className="border-t border-zinc-800/80 bg-zinc-950/90 px-3 py-3 backdrop-blur-md sm:px-6 sm:py-4">
@@ -166,13 +210,15 @@ export function PromptComposer({
             disabled={isStreaming}
             aria-label="Creative prompt"
             placeholder={
-              hasAttachments
-                ? "Describe how to edit, restyle, or animate your attached media..."
-                : isCloudflareFollowUp
-                  ? "Describe a new image for Cloudflare, or attach / click Edit on an image to edit via fal Agent SDK..."
-                  : hasConversation
-                    ? "Refine the previous result, change lighting, or animate it into a video..."
-                    : "Describe an image or video you want to create..."
+              isVideoLiveBlocked
+                ? "Video generation is coming in Version 2 (try Demo Mode to preview sample video workflows)..."
+                : hasAttachments
+                  ? "Describe how to edit or restyle your attached image..."
+                  : isCloudflareFollowUp
+                    ? "Describe a new image for Cloudflare, or attach / click Edit Image on an image to edit via fal..."
+                    : hasConversation
+                      ? "Refine your creative direction or generate another image..."
+                      : "Describe an image you want to create (video coming in Version 2)..."
             }
             className="max-h-44 w-full resize-none bg-transparent px-1 py-1 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
@@ -195,7 +241,7 @@ export function PromptComposer({
                     disabled={isStreaming || isUploadingAttachment || attachments.length >= 4}
                     onClick={() => fileInputRef.current?.click()}
                     aria-label="Attach image or video"
-                    title="Attach an image or video for editing"
+                    title="Attach an image for editing"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-violet-500/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isUploadingAttachment ? (
@@ -229,32 +275,100 @@ export function PromptComposer({
 
               {executionMode === "live" ? (
                 isVideoCategory ? (
-                  <span className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-400">
-                    Video: fal Agent SDK
+                  <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] text-cyan-200">
+                    {videoSupported ? "Video: fal Agent SDK" : "Video: Version 2 · Coming Soon"}
+                  </span>
+                ) : hasVideoAttachment ? (
+                  <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                    Video Editing: Version 2 · Coming Soon
                   </span>
                 ) : hasAttachments ? (
-                  <span className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] text-violet-200">
-                    Edit: fal Agent SDK
-                  </span>
-                ) : cloudflareConfigured && onLiveProviderChange ? (
                   <>
-                    <label htmlFor="live-provider-select" className="sr-only">
-                      Image generation provider
-                    </label>
-                    <select
-                      id="live-provider-select"
-                      aria-label="Image generation provider"
-                      value={liveProvider}
-                      disabled={isStreaming}
-                      onChange={(e) => onLiveProviderChange(e.target.value as LiveProvider)}
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 focus:border-violet-500 focus:outline-none disabled:opacity-60"
+                    <span
+                      title="Uploaded/artifact image edits execute directly on the selected authorized fal /edit endpoint inside the studio workflow."
+                      className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-[11px] text-violet-200"
                     >
-                      <option value="auto">Auto (Cloudflare Images)</option>
-                      <option value="cloudflare">Cloudflare (flux-1-schnell)</option>
-                      <option value="fal">fal Agent SDK</option>
-                    </select>
+                      Edit: Direct fal Model
+                    </span>
+                    {showFalEditSelector ? (
+                      <>
+                        <label htmlFor="fal-edit-model-select" className="sr-only">
+                          fal image editing model
+                        </label>
+                        <select
+                          id="fal-edit-model-select"
+                          aria-label="fal image editing model"
+                          value={falEditModel}
+                          disabled={isStreaming}
+                          onChange={(e) => onFalEditModelChange?.(e.target.value)}
+                          className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-violet-500 focus:outline-none disabled:opacity-60"
+                        >
+                          {catalog.editModels.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.label} · {model.pricingSummary}
+                              {model.isDefault ? " (Default)" : " (Highest cost)"}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    ) : null}
+                    {liveProvider === "cloudflare" && cloudflareConfigured && onLiveProviderChange ? (
+                      <button
+                        type="button"
+                        disabled={isStreaming}
+                        onClick={() => onLiveProviderChange("auto")}
+                        className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-60"
+                      >
+                        Switch from Cloudflare to Auto for edits
+                      </button>
+                    ) : null}
                   </>
-                ) : null
+                ) : (
+                  <>
+                    {cloudflareConfigured && onLiveProviderChange ? (
+                      <>
+                        <label htmlFor="live-provider-select" className="sr-only">
+                          Image generation provider
+                        </label>
+                        <select
+                          id="live-provider-select"
+                          aria-label="Image generation provider"
+                          value={liveProvider}
+                          disabled={isStreaming}
+                          onChange={(e) => onLiveProviderChange(e.target.value as LiveProvider)}
+                          className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 focus:border-violet-500 focus:outline-none disabled:opacity-60"
+                        >
+                          <option value="auto">Auto (Cloudflare Images)</option>
+                          <option value="cloudflare">Cloudflare (flux-1-schnell)</option>
+                          <option value="fal">fal Agent SDK</option>
+                        </select>
+                      </>
+                    ) : null}
+
+                    {showFalTextSelector ? (
+                      <>
+                        <label htmlFor="fal-text-model-select" className="sr-only">
+                          fal text-to-image model
+                        </label>
+                        <select
+                          id="fal-text-model-select"
+                          aria-label="fal text-to-image model"
+                          value={falTextModel}
+                          disabled={isStreaming}
+                          onChange={(e) => onFalTextModelChange?.(e.target.value)}
+                          className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-violet-500 focus:outline-none disabled:opacity-60"
+                        >
+                          {catalog.textModels.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.label} · {model.pricingSummary}
+                              {model.isDefault ? " (Economical default)" : " (Higher cost)"}
+                            </option>
+                          ))}
+                        </select>
+                      </>
+                    ) : null}
+                  </>
+                )
               ) : null}
 
               <span className="hidden text-[11px] text-zinc-500 sm:inline">
@@ -286,6 +400,8 @@ export function PromptComposer({
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     Generating
                   </>
+                ) : isVideoLiveBlocked ? (
+                  <span>Coming Soon (V2)</span>
                 ) : (
                   <>
                     Send
@@ -295,6 +411,56 @@ export function PromptComposer({
               </button>
             </div>
           </div>
+
+          {isVideoLiveBlocked ? (
+            <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-cyan-500/25 bg-cyan-500/10 px-3 py-2 text-[11px] text-cyan-200">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
+              <span>
+                Live video generation and video editing are coming in <strong>Version 2</strong>{" "}
+                (video endpoints are not authorized on this fal API key). Switch to Image Studio or
+                try <strong>Demo Mode</strong> to preview sample video workflows.
+              </span>
+            </div>
+          ) : showFalEditSelector && selectedEditModelInfo ? (
+            <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                <strong>Authorized edit model ({selectedEditModelInfo.id}):</strong>{" "}
+                {selectedEditModelInfo.pricingDisclosure} Economical text-to-image baseline is{" "}
+                <code>fal-ai/flux/schnell</code> ($0.003/MP).
+              </span>
+            </div>
+          ) : showFalTextSelector && selectedTextModelInfo ? (
+            <div
+              className={`mt-2.5 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                selectedTextModelInfo.pricingTier === "higher"
+                  ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                  : "border-emerald-500/25 bg-emerald-500/10 text-emerald-200"
+              }`}
+            >
+              {selectedTextModelInfo.pricingTier === "higher" ? (
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              ) : (
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              )}
+              <span>
+                {selectedTextModelInfo.pricingTier === "higher" ? (
+                  <>
+                    <strong>Higher-cost model selected ({selectedTextModelInfo.id}):</strong>{" "}
+                    {selectedTextModelInfo.pricingDisclosure} Economical default is{" "}
+                    <code>fal-ai/flux/schnell</code> ($0.003/MP).
+                  </>
+                ) : (
+                  <>
+                    <strong>Economical default ({selectedTextModelInfo.id}):</strong> $0.003/MP.
+                    Higher-cost options before switching: <code>fal-ai/flux/dev</code> ($0.025/MP,
+                    ~8.3x), <code>google/nano-banana-2.1</code> (~$0.04+/img, token-billed),{" "}
+                    <code>openai/gpt-image-2</code> ($5–$8/1M in · $30/1M img out, high quality).
+                  </>
+                )}
+              </span>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

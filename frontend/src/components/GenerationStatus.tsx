@@ -124,6 +124,11 @@ export function GenerationStatus({
     snapshot?.provider === "cloudflare" ||
       snapshot?.operations.some((op) => op.kind === "cloudflare.image_generation"),
   );
+  const isDirectFalEdit = Boolean(
+    !isDemo &&
+      !isCloudflare &&
+      snapshot?.operations.some((op) => op.kind === "fal.image_edit"),
+  );
   const canCancel = Boolean(
     snapshot && !snapshot.stopped && isStreaming && onCancel,
   );
@@ -149,6 +154,10 @@ export function GenerationStatus({
           ) : isCloudflare ? (
             <span className="inline-flex items-center rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
               Cloudflare Workers AI
+            </span>
+          ) : isDirectFalEdit ? (
+            <span className="inline-flex items-center rounded-full border border-violet-400/30 bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200">
+              Direct fal Edit Endpoint
             </span>
           ) : null}
         </div>

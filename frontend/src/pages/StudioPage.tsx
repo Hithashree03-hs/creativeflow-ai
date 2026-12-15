@@ -23,6 +23,10 @@ export function StudioPage() {
     executionMode,
     liveProvider,
     setLiveProvider,
+    falTextModel,
+    setFalTextModel,
+    falEditModel,
+    setFalEditModel,
     enterDemoMode,
     enterLiveMode,
     settings,
@@ -275,6 +279,17 @@ export function StudioPage() {
           executionMode={effectiveMode}
           liveProvider={liveProvider}
           onLiveProviderChange={setLiveProvider}
+          falConfigured={Boolean(health?.falConfigured)}
+          falModelCatalog={health?.falModels}
+          falTextModel={falTextModel}
+          onFalTextModelChange={(nextModel) => {
+            setFalTextModel(nextModel);
+            if (effectiveMode === "live" && liveProvider !== "fal") {
+              setLiveProvider("fal");
+            }
+          }}
+          falEditModel={falEditModel}
+          onFalEditModelChange={setFalEditModel}
           cloudflareConfigured={Boolean(health?.cloudflareConfigured)}
           isVideoCategory={isVideoCategory}
           attachments={pendingAttachments}
@@ -304,6 +319,10 @@ export function StudioPage() {
         executionMode={effectiveMode}
         liveProvider={liveProvider}
         onChangeLiveProvider={setLiveProvider}
+        falTextModel={falTextModel}
+        onChangeFalTextModel={setFalTextModel}
+        falEditModel={falEditModel}
+        onChangeFalEditModel={setFalEditModel}
         onSwitchMode={(nextMode) => {
           if (nextMode === "demo") {
             enterDemoMode(activeCategory);

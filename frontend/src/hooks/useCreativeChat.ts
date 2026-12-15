@@ -15,6 +15,11 @@ import {
   uploadMediaAttachment,
   type SseStreamHandlers,
 } from "../services/api";
+import {
+  DEFAULT_FAL_EDIT_MODEL,
+  DEFAULT_FAL_TEXT_MODEL,
+  resolveFalCatalog,
+} from "../config/falModels";
 import type {
   AgentAuthStatus,
   AnswerSubmissionInput,
@@ -79,6 +84,8 @@ export function useCreativeChat() {
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>("general");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>("live");
   const [liveProvider, setLiveProvider] = useState<LiveProvider>("auto");
+  const [falTextModel, setFalTextModelState] = useState<string>(DEFAULT_FAL_TEXT_MODEL);
+  const [falEditModel, setFalEditModelState] = useState<string>(DEFAULT_FAL_EDIT_MODEL);
   const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingConversation, setIsLoadingConversation] = useState(false);
@@ -134,6 +141,16 @@ export function useCreativeChat() {
       const data = await fetchHealth();
       setHealth(data);
       setHealthError(null);
+      if (data.falModels) {
+        const textIds = new Set(data.falModels.textModels.map((m) => m.id));
+        const editIds = new Set(data.falModels.editModels.map((m) => m.id));
+        setFalTextModelState((prev) =>
+          textIds.has(prev) ? prev : data.falModels!.defaultTextModel || DEFAULT_FAL_TEXT_MODEL,
+        );
+        setFalEditModelState((prev) =>
+          editIds.has(prev) ? prev : data.falModels!.defaultEditModel || DEFAULT_FAL_EDIT_MODEL,
+        );
+      }
       if (data.falConfigured) {
         void refreshAgentAuth();
       } else {
@@ -148,6 +165,26 @@ export function useCreativeChat() {
       setCloudflareAuth(null);
     }
   }, [refreshAgentAuth]);
+
+  const setFalTextModel = useCallback(
+    (modelId: string) => {
+      const catalog = resolveFalCatalog(health?.falModels);
+      if (catalog.textModels.some((m) => m.id === modelId)) {
+        setFalTextModelState(modelId);
+      }
+    },
+    [health?.falModels],
+  );
+
+  const setFalEditModel = useCallback(
+    (modelId: string) => {
+      const catalog = resolveFalCatalog(health?.falModels);
+      if (catalog.editModels.some((m) => m.id === modelId)) {
+        setFalEditModelState(modelId);
+      }
+    },
+    [health?.falModels],
+  );
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -575,6 +612,20 @@ export function useCreativeChat() {
       streamAbortRef.current = controller;
       setIsStreaming(true);
 
+      const hasImageAttachments = activeAttachments.some((item) => item.mediaType === "image");
+      const hasVideoAttachments = activeAttachments.some((item) => item.mediaType === "video");
+      const isFalTextTurn =
+        activeAttachments.length === 0 &&
+        (liveProvider === "fal" || !health?.cloudflareConfigured);
+      const selectedFalModel =
+        targetConversation.mode !== "demo" && !hasVideoAttachments
+          ? hasImageAttachments
+            ? falEditModel
+            : isFalTextTurn
+              ? falTextModel
+              : undefined
+          : undefined;
+
       try {
         await sendMessageStream(
           conversationId,
@@ -584,6 +635,7 @@ export function useCreativeChat() {
             askWhenAmbiguous: settings.askWhenAmbiguous,
             reviewBeforeGenerating: settings.reviewBeforeGenerating,
             ...(targetConversation.mode !== "demo" ? { provider: liveProvider } : {}),
+            ...(selectedFalModel ? { falModel: selectedFalModel } : {}),
             ...(activeAttachments.length > 0
               ? {
                   attachments: activeAttachments.map((item) => ({
@@ -657,6 +709,9 @@ export function useCreativeChat() {
       activeConversation,
       buildStreamHandlers,
       executionMode,
+      falEditModel,
+      falTextModel,
+      health?.cloudflareConfigured,
       isStreaming,
       liveProvider,
       pendingAttachments,
@@ -903,6 +958,10 @@ export function useCreativeChat() {
     executionMode,
     liveProvider,
     setLiveProvider,
+    falTextModel,
+    setFalTextModel,
+    falEditModel,
+    setFalEditModel,
     enterDemoMode,
     enterLiveMode,
     settings,

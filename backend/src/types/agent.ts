@@ -57,6 +57,7 @@ export interface NormalizedArtifactFile {
   url: string;
   mimeType: string;
   urlExpiresAt: string | null;
+  downloadUrl?: string;
 }
 
 export interface NormalizedArtifact {
@@ -65,6 +66,8 @@ export interface NormalizedArtifact {
   mediaType?: "image" | "video" | "audio" | "3d";
   producedBy?: string;
   isDemoSample?: boolean;
+  isDemoPlaceholder?: boolean;
+  demoCategory?: string;
   files: NormalizedArtifactFile[];
 }
 
@@ -145,6 +148,7 @@ export interface MessageAttachment {
 export interface UploadedMediaRecord {
   id: string;
   conversationId: string;
+  userId: string;
   mediaType: "image" | "video";
   mimeType: string;
   filename: string;
@@ -153,6 +157,47 @@ export interface UploadedMediaRecord {
   previewUrl: string;
   falStorageUrl?: string;
   createdAt: string;
+}
+
+export interface StoredGeneratedAsset {
+  conversationId: string;
+  artifactId: string;
+  fileIndex: number;
+  userId: string;
+  mimeType: string;
+  sizeBytes: number;
+  buffer: Buffer;
+  createdAt: string;
+}
+
+export interface StoredArtifactRecord {
+  artifact: NormalizedArtifact;
+  demoAssetKey?: string;
+}
+
+export interface EvaluatorUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: "evaluator" | "admin";
+  dailyLiveLimit: number;
+  isActive: boolean;
+}
+
+export interface AuthUserRecord extends EvaluatorUser {
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthSessionRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+  lastSeenAt: string;
 }
 
 export interface ResolvedTurnAttachment {
@@ -183,6 +228,7 @@ export interface ChatMessageRecord {
 
 export interface ConversationRecord {
   id: string;
+  userId: string;
   mode: ExecutionMode;
   provider?: LiveProvider;
   falConversationId: string | null;
@@ -206,6 +252,43 @@ export interface ConversationSummary {
   messageCount: number;
   lastMessagePreview: string | null;
   activeResponseId: string | null;
+}
+
+export type DirectEditSubmissionState =
+  | "pending"
+  | "submitting"
+  | "submitted"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "submission_uncertain";
+
+export interface PendingDirectEditMetadata {
+  responseId: string;
+  conversationId: string;
+  falConversationId: string;
+  editModel: string;
+  prompt: string;
+  aspectRatio?: AspectRatioPreference;
+  imageUrls: string[];
+  approvalRequestId: string;
+  submissionState?: DirectEditSubmissionState;
+  claimedAt?: string;
+  submittedAt?: string;
+  updatedAt?: string;
+  falRequestId?: string;
+  lastErrorCode?: string;
+  lastErrorMessage?: string;
+}
+
+export interface StoredPendingDirectEdit {
+  metadata: PendingDirectEditMetadata;
+  assistantMessageId: string;
+  snapshot: NormalizedAgentSnapshot;
+}
+
+export interface StoredDirectEditRecord extends StoredPendingDirectEdit {
+  isTerminal: boolean;
 }
 
 export type AnswerSubmissionInput =

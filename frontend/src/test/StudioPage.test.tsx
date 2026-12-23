@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { MediaResultCard } from "../components/MediaResultCard";
+import { useCreativeChat } from "../hooks/useCreativeChat";
 import { resolveMediaUrl } from "../services/api";
 
 function createSseStream(events: Array<{ event: string; data: unknown }>): ReadableStream<Uint8Array> {
@@ -24,6 +26,48 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+const TEST_AUTH_SESSION = {
+  user: {
+    id: "eval_test_1",
+    username: "evaluator1",
+    displayName: "GoStudio Evaluator 1",
+    role: "evaluator",
+    dailyLiveLimit: 25,
+  },
+  usage: {
+    liveGenerationsToday: 2,
+    dailyLiveLimit: 25,
+  },
+};
+
+function stubAuthenticatedFetch(
+  handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> | Response,
+) {
+  window.sessionStorage.setItem("creativeflow_auth_token", "test_evaluator_token");
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+
+    if (url.endsWith("/api/auth/me") && method === "GET") {
+      return jsonResponse({
+        ...TEST_AUTH_SESSION,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      });
+    }
+
+    if (url.endsWith("/api/auth/logout") && method === "POST") {
+      return jsonResponse({ ok: true });
+    }
+
+    const normalizedInput = url.endsWith("/api/health/status")
+      ? url.replace(/\/api\/health\/status$/, "/api/health")
+      : input;
+    return handler(normalizedInput, init);
+  });
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
 describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -42,7 +86,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           status: "ok",
           service: "creativeflow-backend",
           falConfigured: false,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -86,7 +129,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
@@ -130,7 +173,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           status: "ok",
           service: "creativeflow-backend",
           falConfigured: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -323,6 +365,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
                 {
                   role: "primary",
                   url: "https://v3.fal.media/files/mock/perfume.png",
+                  downloadUrl: `/api/media/download?conversationId=${convId}&artifactId=art_img_99&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=mock_sig_1`,
                   mimeType: "image/png",
                   urlExpiresAt: null,
                 },
@@ -349,11 +392,11 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
-    const sendBtn = screen.getByLabelText("Send prompt");
+    const sendBtn = await screen.findByLabelText("Send prompt");
     expect(sendBtn).toBeDisabled();
 
     const textarea = screen.getByLabelText("Creative prompt");
@@ -386,7 +429,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     const downloadLink = screen.getByRole("link", { name: /Download/i });
     expect(downloadLink).toHaveAttribute(
       "href",
-      `/api/media/download?conversationId=${convId}&artifactId=art_img_99&fileIndex=0`,
+      `/api/media/download?conversationId=${convId}&artifactId=art_img_99&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=mock_sig_1`,
     );
   });
 
@@ -403,7 +446,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           status: "ok",
           service: "creativeflow-backend",
           falConfigured: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -547,11 +589,11 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     const { container } = render(<App />);
 
-    const textarea = screen.getByLabelText("Creative prompt");
+    const textarea = await screen.findByLabelText("Creative prompt");
     fireEvent.change(textarea, { target: { value: "Ocean cliff video" } });
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: false });
 
@@ -582,7 +624,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           status: "ok",
           service: "creativeflow-backend",
           falConfigured: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -683,10 +724,10 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
-    const input = screen.getByLabelText("Creative prompt");
+    const input = await screen.findByLabelText("Creative prompt");
 
     fireEvent.change(input, { target: { value: "Generate a mug" } });
     fireEvent.click(screen.getByLabelText("Send prompt"));
@@ -723,7 +764,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           status: "ok",
           service: "creativeflow-backend",
           falConfigured: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -757,7 +797,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", authErrFetch);
+    stubAuthenticatedFetch(authErrFetch);
 
     render(<App />);
 
@@ -784,7 +824,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           status: "ok",
           service: "creativeflow-backend",
           falConfigured: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -831,7 +870,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
-    vi.stubGlobal("fetch", restoreFetch);
+    stubAuthenticatedFetch(restoreFetch);
 
     render(<App />);
     expect(await screen.findByText("Restored prompt")).toBeInTheDocument();
@@ -855,7 +894,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           service: "creativeflow-backend",
           falConfigured: true,
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -1132,6 +1170,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
                         {
                           role: "primary",
                           url: "/api/demo/assets/studio-mug",
+                          downloadUrl: `/api/media/download?conversationId=${demoConvId}&artifactId=demo_art_img&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=mock_sig_demo`,
                           mimeType: "image/jpeg",
                           urlExpiresAt: null,
                         },
@@ -1154,7 +1193,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     const { container } = render(<App />);
 
@@ -1189,7 +1228,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(img.getAttribute("src")).toBe("/api/demo/assets/studio-mug");
     expect(screen.getByRole("link", { name: /Download/i })).toHaveAttribute(
       "href",
-      `/api/media/download?conversationId=${demoConvId}&artifactId=demo_art_img&fileIndex=0`,
+      `/api/media/download?conversationId=${demoConvId}&artifactId=demo_art_img&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=mock_sig_demo`,
     );
 
     // Sidebar lists demo conversation with Demo pill
@@ -1239,7 +1278,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           cloudflareConfigured: true,
           cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -1385,6 +1423,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
                         {
                           role: "primary",
                           url: `/api/media/assets/${cfConvId}/cf_art_1/0`,
+                          downloadUrl: `/api/media/download?conversationId=${cfConvId}&artifactId=cf_art_1&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=mock_sig_cf`,
                           mimeType: "image/jpeg",
                           urlExpiresAt: null,
                         },
@@ -1408,7 +1447,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
@@ -1461,7 +1500,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(img.getAttribute("src")).toBe(`/api/media/assets/${cfConvId}/cf_art_1/0`);
     expect(screen.getByRole("link", { name: /Download/i })).toHaveAttribute(
       "href",
-      `/api/media/download?conversationId=${cfConvId}&artifactId=cf_art_1&fileIndex=0`,
+      `/api/media/download?conversationId=${cfConvId}&artifactId=cf_art_1&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=mock_sig_cf`,
     );
   });
 
@@ -1480,7 +1519,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           falConfigured: true,
           cloudflareConfigured: false,
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -1632,12 +1670,14 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
     // Upload image via file input
-    const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
+    const fileInput = (await screen.findByLabelText(
+      "Upload reference image or video",
+    )) as HTMLInputElement;
     const file = new File([new Uint8Array([137, 80, 78, 71])], "sketch.png", {
       type: "image/png",
     });
@@ -1703,7 +1743,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           cloudflareConfigured: true,
           cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -1786,7 +1825,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
@@ -1889,7 +1928,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
               },
             ],
           },
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -1970,7 +2008,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
@@ -2042,7 +2080,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
             cloudflareConfigured: options.healthResponse.cloudflareConfigured,
             cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
             demoAvailable: true,
-            nodeVersion: "v22.20.0",
             timestamp: new Date().toISOString(),
           });
         }
@@ -2121,7 +2158,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);
       });
-      vi.stubGlobal("fetch", fetchMock);
+      stubAuthenticatedFetch(fetchMock);
 
       render(<App />);
 
@@ -2138,7 +2175,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
         fireEvent.change(providerSelect, { target: { value: options.selectProvider } });
       }
 
-      fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      fireEvent.change(await screen.findByLabelText("Creative prompt"), {
         target: { value: "Studio watch shot" },
       });
       fireEvent.click(screen.getByLabelText("Send prompt"));
@@ -2221,7 +2258,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           falConfigured: true,
           cloudflareConfigured: false,
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -2438,12 +2474,14 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
         );
       }
 
-      if (url.endsWith("/api/responses/resp_sse_4/cancel") && method === "POST") {
-        cancelledResponseId = "resp_sse_4";
+      const cancelMatch = url.match(/\/api\/responses\/(resp_sse_(\d+))\/cancel$/);
+      if (cancelMatch && method === "POST") {
+        cancelledResponseId = cancelMatch[1];
+        const cancelTurn = cancelMatch[2];
         return jsonResponse({
-          assistantMessageId: "ast_sse_4",
+          assistantMessageId: `ast_sse_${cancelTurn}`,
           snapshot: {
-            responseId: "resp_sse_4",
+            responseId: cancelledResponseId,
             conversationId: convId,
             falConversationId: "fal_conv_sse",
             status: "cancelled",
@@ -2465,10 +2503,10 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
 
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
-    const input = screen.getByLabelText("Creative prompt");
+    const input = await screen.findByLabelText("Creative prompt");
 
     // 1. Normal completion
     mode = "done";
@@ -2477,24 +2515,29 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(await screen.findByText("Normal completion output.")).toBeInTheDocument();
     expect(screen.getByText("Completed")).toBeInTheDocument();
 
-    // 2. Explicit SSE error
+    // 2. Explicit SSE error -> suppresses stale Generating state and Resume stream, shows Failed + Retry
     mode = "error";
     fireEvent.change(input, { target: { value: "Turn 2" } });
     fireEvent.click(screen.getByLabelText("Send prompt"));
     expect(await screen.findByText("Upstream model stream failed.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
+    expect(screen.getByText("Failed")).toBeInTheDocument();
+    expect(screen.queryByText("Generating")).not.toBeInTheDocument();
+    expect(screen.queryByText("in progress")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Resume stream/i })).not.toBeInTheDocument();
 
-    // 3. Unexpected EOF -> resets streaming state, preserves last snapshot & responseId, shows Resume stream (NOT Completed)
+    // 3. Unexpected EOF -> resets streaming state, preserves last snapshot & responseId, shows single Resume stream (NOT Completed)
     mode = "eof";
     fireEvent.change(input, { target: { value: "Turn 3" } });
     fireEvent.click(screen.getByLabelText("Send prompt"));
     expect(await screen.findByText("Running eof...")).toBeInTheDocument();
     const resumeButtons = await screen.findAllByRole("button", { name: /Resume stream/i });
-    const eofResumeBtn = resumeButtons[resumeButtons.length - 1];
+    expect(resumeButtons).toHaveLength(1);
+    const eofResumeBtn = resumeButtons[0];
     expect(eofResumeBtn).toBeEnabled();
     expect(screen.queryByRole("button", { name: /^Cancel$/i })).not.toBeInTheDocument();
     expect(screen.getAllByText("Completed")).toHaveLength(1);
-    expect(screen.getAllByText("Generating").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Generating")).toHaveLength(1);
 
     // 4. Resume after unexpected EOF -> completes and renders artifact
     fireEvent.click(eofResumeBtn);
@@ -2504,14 +2547,21 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       "https://v3.fal.media/files/resumed/mug.png",
     );
 
-    // 5. User cancellation -> cancels cleanly and settles state
+    // 5. Clicking Retry on Turn 2 re-submits the failed prompt and succeeds cleanly
+    mode = "done";
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText("Normal completion output.").length).toBeGreaterThanOrEqual(2);
+    });
+
+    // 6. User cancellation -> cancels cleanly and settles state
     mode = "cancel";
     fireEvent.change(input, { target: { value: "Turn 4" } });
     fireEvent.click(screen.getByLabelText("Send prompt"));
     const cancelBtn = await screen.findByRole("button", { name: /^Cancel$/i });
     fireEvent.click(cancelBtn);
     expect(await screen.findByText("Cancelled by user.")).toBeInTheDocument();
-    expect(cancelledResponseId).toBe("resp_sse_4");
+    expect(cancelledResponseId).toBe(`resp_sse_${turnCounter}`);
     expect(screen.getByText("Cancelled")).toBeInTheDocument();
   });
 
@@ -2533,7 +2583,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           cloudflareConfigured: true,
           cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -2658,12 +2707,12 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
 
     // 1. Image Studio -> Video Studio (no messages/attachments yet)
-    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Image Studio" }));
     fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
     expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
 
@@ -2766,7 +2815,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
             cloudflareConfigured: true,
             cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
             demoAvailable: true,
-            nodeVersion: "v22.20.0",
             timestamp: new Date().toISOString(),
           });
         }
@@ -2898,10 +2946,10 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
         }
         throw new Error(`Unexpected fetch: ${method} ${url}`);
       });
-      vi.stubGlobal("fetch", fetchMock);
+      stubAuthenticatedFetch(fetchMock);
 
       render(<App />);
-      fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Video Studio" }));
       expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
 
       const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
@@ -2995,7 +3043,6 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
           cloudflareConfigured: true,
           cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
           demoAvailable: true,
-          nodeVersion: "v22.20.0",
           timestamp: new Date().toISOString(),
         });
       }
@@ -3137,10 +3184,10 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       }
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     });
-    vi.stubGlobal("fetch", fetchMock);
+    stubAuthenticatedFetch(fetchMock);
 
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Video Studio" }));
     expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
 
     const fileInput = screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
@@ -3204,5 +3251,2200 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
         attachmentIds: ["upl_sync_1"],
       },
     ]);
+  });
+
+  it("cleans up newly created empty conversations on 415/413 failed uploads while preserving existing conversations and valid attachments", async () => {
+    let convCounter = 0;
+    const deletedConvIds: string[] = [];
+    const existingConvId = "99999999-9999-4999-8999-999999999999";
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({
+          conversations: [
+            {
+              id: existingConvId,
+              mode: "live",
+              provider: "auto",
+              falConversationId: "fal_existing_1",
+              title: "Existing Ceramic Project",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 2,
+              lastMessagePreview: "Blue mug",
+              activeResponseId: null,
+            },
+          ],
+        });
+      }
+      if (url.endsWith(`/api/conversations/${existingConvId}?sync=true`) && method === "GET") {
+        return jsonResponse({
+          conversation: {
+            id: existingConvId,
+            mode: "live",
+            provider: "auto",
+            falConversationId: "fal_existing_1",
+            title: "Existing Ceramic Project",
+            categoryHint: "image",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [
+              {
+                id: "u_exist_1",
+                role: "user",
+                text: "Blue mug",
+                createdAt: new Date().toISOString(),
+              },
+              {
+                id: "a_exist_1",
+                role: "assistant",
+                text: "Existing response kept safely.",
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        convCounter += 1;
+        const body = JSON.parse(String(init?.body)) as { categoryHint?: string };
+        return jsonResponse(
+          {
+            conversation: {
+              id: `10000000-0000-4000-8000-00000000000${convCounter}`,
+              mode: "live",
+              provider: "auto",
+              falConversationId: null,
+              title: "New Creative Session",
+              categoryHint: body.categoryHint ?? "general",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.includes("/api/conversations/") && method === "PATCH") {
+        const matchedId = url.split("/api/conversations/")[1]?.split("?")[0] ?? "";
+        const body = JSON.parse(String(init?.body)) as { categoryHint: string };
+        return jsonResponse({
+          conversation: {
+            id: matchedId,
+            mode: "live",
+            provider: "auto",
+            falConversationId: null,
+            title: "New Creative Session",
+            categoryHint: body.categoryHint,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [],
+          },
+        });
+      }
+      if (url.includes("/api/conversations/") && method === "DELETE") {
+        const matchedId = url.split("/api/conversations/")[1]?.split("?")[0] ?? "";
+        deletedConvIds.push(matchedId);
+        return jsonResponse({ id: matchedId, deleted: true });
+      }
+      if (url.includes("/api/media/upload?conversationId=") && method === "POST") {
+        const matchedConvId = url.split("conversationId=")[1]?.split("&")[0] ?? "";
+        const filename = decodeURIComponent(
+          new Headers(init?.headers).get("X-Filename") ?? "",
+        );
+        if (filename === "bad-text.txt") {
+          return jsonResponse(
+            {
+              error: {
+                code: "UNSUPPORTED_MEDIA_TYPE",
+                message: "Unsupported file format. Upload a PNG, JPEG, WebP, GIF, MP4, WebM, or MOV file.",
+              },
+            },
+            415,
+          );
+        }
+        if (filename === "huge.png") {
+          return jsonResponse(
+            {
+              error: {
+                code: "MEDIA_TOO_LARGE",
+                message: "Uploaded file exceeds size limit (15 MB for images).",
+              },
+            },
+            413,
+          );
+        }
+        return jsonResponse(
+          {
+            attachment: {
+              id: `upl_valid_${matchedConvId.slice(-1)}`,
+              kind: "upload",
+              mediaType: "image",
+              mimeType: "image/png",
+              label: filename,
+              previewUrl: `/api/media/uploads/${matchedConvId}/upl_valid_${matchedConvId.slice(-1)}`,
+            },
+          },
+          201,
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    stubAuthenticatedFetch(fetchMock);
+
+    render(<App />);
+    await screen.findByLabelText("Upload reference image or video");
+    const fileInput = () =>
+      screen.getByLabelText("Upload reference image or video") as HTMLInputElement;
+
+    // 1. 415 on first upload from blank session creates conv 1 then cleans it up via DELETE
+    fireEvent.change(fileInput(), {
+      target: { files: [new File(["nope"], "bad-text.txt", { type: "text/plain" })] },
+    });
+    expect(
+      await screen.findByText(/Unsupported file format\. Upload a PNG, JPEG, WebP/i),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(deletedConvIds).toEqual(["10000000-0000-4000-8000-000000000001"]);
+    });
+    expect(window.sessionStorage.getItem("creativeflow_active_conversation_id")).toBeNull();
+
+    // 2. 413 on first upload from blank Video Studio creates conv 2, cleans it up, and preserves Video Studio category
+    fireEvent.click(screen.getByRole("button", { name: "Video Studio" }));
+    expect(await screen.findByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+    fireEvent.change(fileInput(), {
+      target: { files: [new File([new Uint8Array(64)], "huge.png", { type: "image/png" })] },
+    });
+    expect(await screen.findByText(/Uploaded file exceeds size limit/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(deletedConvIds).toEqual([
+        "10000000-0000-4000-8000-000000000001",
+        "10000000-0000-4000-8000-000000000002",
+      ]);
+    });
+    expect(screen.getByText("Video Generation — Version 2 (Coming Soon)")).toBeInTheDocument();
+
+    // 3. Multi-file upload [valid.png, bad-text.txt] creates conv 3, keeps valid.png, shows 415, and NEVER deletes conv 3
+    fireEvent.click(screen.getByRole("button", { name: "Image Studio" }));
+    fireEvent.change(fileInput(), {
+      target: {
+        files: [
+          new File([new Uint8Array([137, 80, 78, 71])], "valid.png", { type: "image/png" }),
+          new File(["nope"], "bad-text.txt", { type: "text/plain" }),
+        ],
+      },
+    });
+    expect(await screen.findByText("valid.png")).toBeInTheDocument();
+    expect(await screen.findByText(/Unsupported file format/i)).toBeInTheDocument();
+    expect(deletedConvIds).toHaveLength(2);
+
+    // 4. Second failed upload on conv 3 (which already has a valid attachment) must NOT delete conv 3 or valid.png
+    fireEvent.change(fileInput(), {
+      target: { files: [new File([new Uint8Array(64)], "huge.png", { type: "image/png" })] },
+    });
+    expect(await screen.findByText(/Uploaded file exceeds size limit/i)).toBeInTheDocument();
+    expect(screen.getByText("valid.png")).toBeInTheDocument();
+    expect(deletedConvIds).toHaveLength(2);
+
+    // 5. Failed upload inside an existing conversation with messages must NEVER delete that conversation
+    fireEvent.click(screen.getByText("Existing Ceramic Project"));
+    expect(await screen.findByText("Existing response kept safely.")).toBeInTheDocument();
+    fireEvent.change(fileInput(), {
+      target: { files: [new File(["nope"], "bad-text.txt", { type: "text/plain" })] },
+    });
+    expect(await screen.findByText(/Unsupported file format/i)).toBeInTheDocument();
+    expect(screen.getByText("Existing response kept safely.")).toBeInTheDocument();
+    expect(deletedConvIds).toHaveLength(2);
+  });
+
+  it("keeps sidebar delete accessible without hover, never selects on delete click, and uses accurate Demo Mode placeholder", async () => {
+    const selectedConvIds: string[] = [];
+    const deletedConvIds: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({
+          conversations: [
+            {
+              id: "conv_side_1",
+              mode: "live",
+              provider: "auto",
+              falConversationId: "fal_side_1",
+              title: "Touch Delete Target",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 2,
+              lastMessagePreview: "Test preview",
+              activeResponseId: null,
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/conversations/conv_side_1") && method === "GET") {
+        selectedConvIds.push("conv_side_1");
+        return jsonResponse({
+          conversation: {
+            id: "conv_side_1",
+            mode: "live",
+            provider: "auto",
+            falConversationId: "fal_side_1",
+            title: "Touch Delete Target",
+            categoryHint: "image",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [],
+          },
+        });
+      }
+      if (url.endsWith("/api/conversations/conv_side_1") && method === "DELETE") {
+        deletedConvIds.push("conv_side_1");
+        return jsonResponse({ id: "conv_side_1", deleted: true });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    stubAuthenticatedFetch(fetchMock);
+
+    render(<App />);
+
+    const deleteBtn = await screen.findByLabelText("Delete conversation Touch Delete Target");
+    // Visible by default for mobile/tablet & touchscreens while keeping hover-capable desktop auto-hide
+    expect(deleteBtn.className).toContain("opacity-85");
+    expect(deleteBtn.className).toContain("[@media(hover:hover)]:lg:opacity-0");
+    expect(deleteBtn.className).toContain("[@media(hover:hover)]:lg:group-hover:opacity-100");
+    expect(deleteBtn.className).not.toMatch(/(?:^|\s)opacity-0(?:\s|$)/);
+
+    // Direct tap/click without hover deletes cleanly and does NOT select/load the conversation
+    fireEvent.click(deleteBtn);
+    await waitFor(() => {
+      expect(deletedConvIds).toEqual(["conv_side_1"]);
+    });
+    expect(selectedConvIds).toEqual([]);
+    expect(screen.queryByLabelText("Delete conversation Touch Delete Target")).not.toBeInTheDocument();
+
+    // Demo Mode blank composer placeholder should not claim video is unavailable in Demo Mode
+    fireEvent.click(screen.getByRole("button", { name: /Demo Mode/i }));
+    const promptInput = await screen.findByLabelText("Creative prompt");
+    expect(promptInput).toHaveAttribute(
+      "placeholder",
+      "Describe an image or video sample to preview in Demo Mode...",
+    );
+  });
+
+  it("renders distinct Demo Mode samples and category-aligned neutral placeholders across prompt categories without defaulting to studio-mug", async () => {
+    const demoConvId = "77777777-7777-4777-8777-777777777777";
+    let turnCounter = 0;
+
+    const categoryScenarios: Array<{
+      prompt: string;
+      category: string;
+      assetUrl: string;
+      mediaType: "image" | "video";
+      mimeType: string;
+      producedBy: string;
+      isPlaceholder: boolean;
+    }> = [
+      {
+        prompt: "Golden retriever in a park",
+        category: "Animals & Pets",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Animals & Pets",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Luxury wristwatch",
+        category: "Luxury Product Photography",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Luxury Product Photography",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Fantasy castle",
+        category: "Fantasy & Architecture",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Fantasy & Architecture",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Anime explorer",
+        category: "Anime & Character Illustration",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Anime & Character Illustration",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Coffee shop promotional poster",
+        category: "Marketing & Promotional Poster",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Marketing & Promotional Poster",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Image background replacement",
+        category: "Image Editing & Background Replacement",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Image Editing & Background Replacement",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Watercolor transformation",
+        category: "Artistic Style Transfer",
+        assetUrl: "/api/demo/assets/neutral-placeholder",
+        mediaType: "image",
+        mimeType: "image/svg+xml",
+        producedBy: "Neutral Demo Placeholder · Artistic Style Transfer",
+        isPlaceholder: true,
+      },
+      {
+        prompt: "Editorial cyberpunk portrait",
+        category: "Editorial Portrait & Urban Cyberpunk",
+        assetUrl: "/api/demo/assets/cyberpunk-portrait",
+        mediaType: "image",
+        mimeType: "image/jpeg",
+        producedBy: "Demo Sample · Editorial Portrait",
+        isPlaceholder: false,
+      },
+      {
+        prompt: "Coastal drone motion video",
+        category: "Coastal & Nature Motion Video",
+        assetUrl: "/api/demo/assets/coastal-video",
+        mediaType: "video",
+        mimeType: "video/mp4",
+        producedBy: "Demo Sample · Coastal Motion Video",
+        isPlaceholder: false,
+      },
+    ];
+
+    const scenarioByPrompt = new Map(categoryScenarios.map((s) => [s.prompt, s]));
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: false,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse(
+          {
+            conversation: {
+              id: demoConvId,
+              mode: "demo",
+              provider: "auto",
+              falConversationId: "demo_conv_cats",
+              title: "Demo Category Sweep",
+              categoryHint: "general",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              messages: [],
+            },
+          },
+          201,
+        );
+      }
+      if (url.endsWith(`/api/conversations/${demoConvId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { prompt: string };
+        const scenario = scenarioByPrompt.get(body.prompt);
+        if (!scenario) {
+          throw new Error(`Unexpected prompt in test: ${body.prompt}`);
+        }
+        turnCounter += 1;
+        const turn = turnCounter;
+        const artifactId = `demo_art_cat_${turn}`;
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: demoConvId,
+                falConversationId: "demo_conv_cats",
+                title: "Demo Category Sweep",
+                userMessage: {
+                  id: `u_cat_${turn}`,
+                  role: "user",
+                  text: body.prompt,
+                  createdAt: new Date().toISOString(),
+                },
+                assistantMessageId: `ast_cat_${turn}`,
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: `ast_cat_${turn}`,
+                snapshot: {
+                  responseId: `resp_cat_${turn}`,
+                  conversationId: demoConvId,
+                  falConversationId: "demo_conv_cats",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: `Demo Mode result ${turn}: ${scenario.category}`,
+                  planSummary: `Mode: Explicit Demo Mode\nBrief: "${body.prompt}"\nCategory: ${scenario.category}\nOutput: ${scenario.producedBy}`,
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: artifactId,
+                      kind: "media",
+                      mediaType: scenario.mediaType,
+                      producedBy: scenario.producedBy,
+                      isDemoSample: true,
+                      ...(scenario.isPlaceholder ? { isDemoPlaceholder: true } : {}),
+                      demoCategory: scenario.category,
+                      files: [
+                        {
+                          role: "primary",
+                          url: scenario.assetUrl,
+                          mimeType: scenario.mimeType,
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: [artifactId],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: true,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    stubAuthenticatedFetch(fetchMock);
+
+    const { container } = render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Try Demo Mode/i }));
+    const textarea = await screen.findByLabelText("Creative prompt");
+
+    for (let idx = 0; idx < categoryScenarios.length; idx += 1) {
+      const scenario = categoryScenarios[idx];
+      fireEvent.change(textarea, { target: { value: scenario.prompt } });
+      fireEvent.click(screen.getByLabelText("Send prompt"));
+
+      expect(
+        await screen.findByText(`Demo Mode result ${idx + 1}: ${scenario.category}`),
+      ).toBeInTheDocument();
+
+      // Creative Plan and displayed card both describe the exact same category
+      expect(screen.getAllByText(scenario.category).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(scenario.producedBy).length).toBeGreaterThanOrEqual(1);
+
+      if (scenario.mediaType === "image") {
+        const img = screen.getByAltText(scenario.producedBy) as HTMLImageElement;
+        expect(img.getAttribute("src")).toBe(scenario.assetUrl);
+        expect(img.getAttribute("src")).not.toBe("/api/demo/assets/studio-mug");
+      } else {
+        const video = container.querySelector("video");
+        expect(video?.getAttribute("src")).toBe(scenario.assetUrl);
+      }
+    }
+
+    // Neutral Placeholder badges rendered for unmatched prompts without mug fallback
+    expect(screen.getAllByText("Neutral Placeholder").length).toBeGreaterThanOrEqual(7);
+    expect(container.querySelector('img[src="/api/demo/assets/studio-mug"]')).toBeNull();
+  }, 15000);
+
+  it("requires evaluator login on mount, handles invalid and rate-limited credentials, logs in, and signs out cleanly", async () => {
+    let loginAttempts = 0;
+    const seenHeaders: Array<{ url: string; auth: string | null }> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const authHeader = new Headers(init?.headers).get("Authorization");
+      seenHeaders.push({ url, auth: authHeader });
+
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { username: string; password: string };
+        loginAttempts += 1;
+        if (body.password === "wrong-pass") {
+          return jsonResponse(
+            {
+              error: {
+                code: "INVALID_CREDENTIALS",
+                message: "Invalid evaluator username or password.",
+              },
+            },
+            401,
+          );
+        }
+        if (body.username === "locked_eval") {
+          return jsonResponse(
+            {
+              error: {
+                code: "LOGIN_RATE_LIMITED",
+                message: "Too many login attempts. Please wait before trying again.",
+              },
+            },
+            429,
+          );
+        }
+        return jsonResponse({
+          token: "signed_in_eval_token_1",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          ...TEST_AUTH_SESSION,
+        });
+      }
+
+      if (url.endsWith("/api/auth/logout") && method === "POST") {
+        return jsonResponse({ ok: true });
+      }
+
+      if (url.endsWith("/api/health/status") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: false,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    // Unauthenticated users see LoginScreen and private studio endpoints are not called
+    expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+    expect(screen.getByText(/Public signup is disabled/i)).toBeInTheDocument();
+    expect(seenHeaders).toHaveLength(0);
+
+    const usernameInput = screen.getByLabelText("Evaluator Username");
+    const passwordInput = screen.getByLabelText("Password");
+    const submitBtn = screen.getByRole("button", { name: /Sign In to Studio/i });
+
+    // Invalid login renders safe 401 message
+    fireEvent.change(usernameInput, { target: { value: "evaluator1" } });
+    fireEvent.change(passwordInput, { target: { value: "wrong-pass" } });
+    fireEvent.click(submitBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid evaluator username or password.",
+    );
+
+    // Rate-limited login renders 429 message
+    fireEvent.change(usernameInput, { target: { value: "locked_eval" } });
+    fireEvent.change(passwordInput, { target: { value: "any-pass" } });
+    fireEvent.click(submitBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Too many login attempts. Please wait before trying again.",
+    );
+
+    // Valid evaluator login transitions to Studio with user identity and quota
+    fireEvent.change(usernameInput, { target: { value: "evaluator1" } });
+    fireEvent.change(passwordInput, { target: { value: "ValidPassword-2026!" } });
+    fireEvent.click(submitBtn);
+
+    expect(await screen.findByText("Describe what you want to create.")).toBeInTheDocument();
+    expect(screen.getByText("GoStudio Evaluator 1")).toBeInTheDocument();
+    expect(screen.getByText("2/25 live runs today")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe(
+      "signed_in_eval_token_1",
+    );
+    expect(loginAttempts).toBe(3);
+
+    await waitFor(() => {
+      expect(
+        seenHeaders.some(
+          (entry) =>
+            entry.url.endsWith("/api/health/status") &&
+            entry.auth === "Bearer signed_in_eval_token_1",
+        ),
+      ).toBe(true);
+    });
+
+    // Sign out revokes session and returns to LoginScreen
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBeNull();
+  });
+
+  it("handles expired sessions on mount and mid-session 401 responses by returning to login screen", async () => {
+    // 1. Stale token rejected by /api/auth/me on mount
+    window.sessionStorage.setItem("creativeflow_auth_token", "expired_token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/auth/me")) {
+          return jsonResponse(
+            { error: { code: "SESSION_EXPIRED", message: "Session has expired." } },
+            401,
+          );
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }),
+    );
+
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your session has expired. Please sign in again.",
+    );
+    expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBeNull();
+
+    cleanup();
+
+    // 2. Mid-session 401 on protected action returns user to LoginScreen
+    stubAuthenticatedFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/health") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: false,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse(
+          { error: { code: "SESSION_EXPIRED", message: "Your session expired during work." } },
+          401,
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    render(<App />);
+    const textarea = await screen.findByLabelText("Creative prompt");
+    fireEvent.change(textarea, { target: { value: "Sunset over neon bay" } });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your session expired during work.",
+    );
+    expect(screen.getByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBeNull();
+  });
+
+  it("M-4: never falls back to unsigned download URLs and refreshes expired signed media URLs via POST /api/media/refresh", async () => {
+    const convId = "99999999-9999-4999-8999-999999999999";
+    const refreshCalls: Array<{ conversationId: string; artifactId?: string; fileIndex?: number }> = [];
+    let shouldFailRefresh = false;
+
+    const expiredPreviewUrl = `/api/media/assets/${convId}/art_exp/0?uid=eval_test_1&exp=1000&sig=expired_sig`;
+    const expiredDownloadUrl = `/api/media/download?conversationId=${convId}&artifactId=art_exp&fileIndex=0&uid=eval_test_1&exp=1000&sig=expired_dl_sig`;
+    const freshPreviewUrl = `/api/media/assets/${convId}/art_exp/0?uid=eval_test_1&exp=4102444800&sig=fresh_preview_sig`;
+    const freshDownloadUrl = `/api/media/download?conversationId=${convId}&artifactId=art_exp&fileIndex=0&uid=eval_test_1&exp=4102444800&sig=fresh_dl_sig`;
+
+    stubAuthenticatedFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/health") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({
+          conversations: [
+            {
+              id: convId,
+              mode: "live",
+              falConversationId: "fal_conv_m4",
+              title: "Signed Media Refresh",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              activeResponseId: null,
+              lastMessagePreview: "Rendered image",
+              messageCount: 1,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/conversations/${convId}`) && method === "GET") {
+        return jsonResponse({
+          conversation: {
+            id: convId,
+            mode: "live",
+            falConversationId: "fal_conv_m4",
+            title: "Signed Media Refresh",
+            categoryHint: "image",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [
+              {
+                id: "ast_m4_1",
+                role: "assistant",
+                text: "First image with missing downloadUrl",
+                createdAt: new Date().toISOString(),
+                snapshot: {
+                  responseId: "resp_m4_1",
+                  conversationId: convId,
+                  falConversationId: "fal_conv_m4",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 1,
+                  outputText: "Artifact missing downloadUrl",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "art_no_dl",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "Model A",
+                      files: [
+                        {
+                          role: "primary",
+                          url: `/api/media/assets/${convId}/art_no_dl/0?uid=eval_test_1&exp=4102444800&sig=valid_img_a`,
+                          mimeType: "image/png",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                    {
+                      id: "art_exp",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "Model B",
+                      files: [
+                        {
+                          role: "primary",
+                          url: expiredPreviewUrl,
+                          downloadUrl: expiredDownloadUrl,
+                          mimeType: "image/png",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                    {
+                      id: "art_exp_dl",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "Model C",
+                      files: [
+                        {
+                          role: "primary",
+                          url: `/api/media/assets/${convId}/art_exp_dl/0?uid=eval_test_1&exp=4102444800&sig=valid_img_c`,
+                          downloadUrl: `/api/media/download?conversationId=${convId}&artifactId=art_exp_dl&fileIndex=0&uid=eval_test_1&exp=1000&sig=expired_dl_c`,
+                          mimeType: "image/png",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["art_no_dl", "art_exp", "art_exp_dl"],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: false,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith("/api/media/refresh") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          conversationId: string;
+          artifactId?: string;
+          fileIndex?: number;
+        };
+        refreshCalls.push(body);
+        if (shouldFailRefresh) {
+          return jsonResponse(
+            {
+              error: {
+                code: "ARTIFACT_EXPIRED",
+                message: "Artifact media URL expired upstream and could not be refreshed.",
+              },
+            },
+            410,
+          );
+        }
+        return jsonResponse({
+          previewUrl: freshPreviewUrl,
+          downloadUrl: freshDownloadUrl,
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    try {
+      render(<App />);
+      const convButton = await screen.findByText("Signed Media Refresh");
+      fireEvent.click(convButton);
+
+      const imgA = await screen.findByAltText("Model A");
+      expect(imgA).toBeInTheDocument();
+
+      // 1. Artifact missing downloadUrl renders a Download button (NEVER an unsigned <a> href)
+      const anchors = Array.from(document.querySelectorAll("a"));
+      for (const a of anchors) {
+        const href = a.getAttribute("href") ?? "";
+        if (href.includes("/api/media/download")) {
+          expect(href).toContain("sig=");
+        }
+      }
+      // 1. Clicking Download button when downloadUrl is missing triggers /api/media/refresh
+      const dlButton = screen.getByRole("button", { name: "Download" });
+      fireEvent.click(dlButton);
+      await waitFor(() => {
+        expect(refreshCalls.some((c) => c.artifactId === "art_no_dl")).toBe(true);
+      });
+
+      // 2. Expired <img> onError auto-refreshes signed preview URL via /api/media/refresh
+      const imgB = screen.getByAltText("Model B") as HTMLImageElement;
+      expect(imgB.getAttribute("src")).toBe(expiredPreviewUrl);
+      fireEvent.error(imgB);
+      await waitFor(() => {
+        expect(imgB.getAttribute("src")).toBe(freshPreviewUrl);
+      });
+      expect(refreshCalls.some((c) => c.artifactId === "art_exp")).toBe(true);
+
+      // 3. Clicking expired signed <a href="...exp=1000..."> intercepts and refreshes via /api/media/refresh
+      const expiredLinkC = screen
+        .getAllByRole("link", { name: "Download" })
+        .find((el) => el.getAttribute("href")?.includes("art_exp_dl"));
+      expect(expiredLinkC).toBeDefined();
+      fireEvent.click(expiredLinkC!);
+      await waitFor(() => {
+        expect(refreshCalls.some((c) => c.artifactId === "art_exp_dl")).toBe(true);
+      });
+
+      // 4. Subsequent failure after auto-refresh surfaces Reload media and shows clear alert when refresh fails
+      shouldFailRefresh = true;
+      fireEvent.error(imgB);
+      const reloadBtn = await screen.findByRole("button", { name: "Reload media" });
+      fireEvent.click(reloadBtn);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Artifact media URL expired upstream and could not be refreshed.",
+      );
+    } finally {
+      clickSpy.mockRestore();
+    }
+  });
+
+  it("resets mode, provider, category, models, and settings on logout and drops stale requests from prior user (Phase H #6)", async () => {
+    let resolveStaleList: ((res: Response) => void) | null = null;
+    let activeUser = "userA";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+
+        if (url.endsWith("/api/auth/login") && method === "POST") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { username?: string };
+          activeUser = parsed.username ?? "userA";
+          return jsonResponse({
+            token: `token_${activeUser}`,
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            user: {
+              id: `id_${activeUser}`,
+              username: activeUser,
+              displayName: `Display ${activeUser}`,
+              role: "evaluator",
+              dailyLiveLimit: 25,
+            },
+            usage: { liveGenerationsToday: 0, dailyLiveLimit: 25 },
+          });
+        }
+        if (url.endsWith("/api/auth/logout") && method === "POST") {
+          return jsonResponse({ loggedOut: true });
+        }
+        if (url.endsWith("/api/health/status") || url.endsWith("/api/health")) {
+          return jsonResponse({
+            status: "ok",
+            service: "creativeflow-backend",
+            falConfigured: true,
+            cloudflareConfigured: true,
+            demoAvailable: true,
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (url.endsWith("/api/health/agent")) {
+          return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+        }
+        if (url.endsWith("/api/conversations") && method === "GET") {
+          if (activeUser === "userA") {
+            return new Promise<Response>((resolve) => {
+              resolveStaleList = resolve;
+            });
+          }
+          return jsonResponse({
+            conversations: [
+              {
+                id: "conv_userB",
+                falConversationId: "fal_B",
+                title: "User B Conversation",
+                categoryHint: "general",
+                mode: "live",
+                provider: "auto",
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                messageCount: 0,
+                lastMessagePreview: "",
+                activeResponseId: null,
+              },
+            ],
+          });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      }),
+    );
+
+    const { result } = renderHook(() => useCreativeChat());
+    await waitFor(() => expect(result.current.authStatus).toBe("unauthenticated"));
+
+    await act(async () => {
+      await result.current.login("userA", "Password-123!");
+    });
+    expect(result.current.authStatus).toBe("authenticated");
+
+    // Mutate all session-scoped studio preferences for User A
+    act(() => {
+      result.current.setActiveCategory("image");
+      result.current.enterDemoMode();
+      result.current.setLiveProvider("cloudflare");
+      result.current.setFalTextModel("fal-ai/flux/dev");
+      result.current.setFalEditModel("openai/gpt-image-2/edit");
+      result.current.setSettings({
+        defaultAspectRatio: "16:9",
+        askWhenAmbiguous: false,
+        reviewBeforeGenerating: true,
+      });
+    });
+    expect(result.current.executionMode).toBe("demo");
+
+    // Logout clears all preferences back to clean defaults
+    await act(async () => {
+      await result.current.logout();
+    });
+    expect(result.current.authStatus).toBe("unauthenticated");
+    expect(result.current.activeCategory).toBe("general");
+    expect(result.current.executionMode).toBe("live");
+    expect(result.current.liveProvider).toBe("auto");
+    expect(result.current.falTextModel).toBe("fal-ai/flux/schnell");
+    expect(result.current.falEditModel).toBe("google/nano-banana-2.1/edit");
+    expect(result.current.settings).toEqual({
+      defaultAspectRatio: "auto",
+      askWhenAmbiguous: true,
+      reviewBeforeGenerating: false,
+    });
+
+    // Log in as User B, then resolve User A's stale conversations response
+    await act(async () => {
+      await result.current.login("userB", "Password-123!");
+    });
+    await waitFor(() => {
+      expect(result.current.conversations.map((c) => c.id)).toEqual(["conv_userB"]);
+    });
+
+    expect(resolveStaleList).not.toBeNull();
+    await act(async () => {
+      resolveStaleList!(
+        jsonResponse({
+          conversations: [
+            {
+              id: "conv_stale_userA",
+              falConversationId: "fal_A",
+              title: "Stale User A",
+              categoryHint: "image",
+              mode: "live",
+              provider: "fal",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 1,
+              lastMessagePreview: "secret",
+              activeResponseId: null,
+            },
+          ],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv_userB"]);
+  });
+
+  it("resets draftPrompt, aspect ratio, mobile sidebar, and settings modal on logout and account switch (Phase K2 M-2)", async () => {
+    let activeUser = "userA";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/api/auth/login") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { username?: string };
+          activeUser = body.username ?? "userA";
+          return jsonResponse({
+            token: `tok_${activeUser}`,
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            user: {
+              id: `uid_${activeUser}`,
+              username: activeUser,
+              displayName: `User ${activeUser}`,
+              role: "evaluator",
+              dailyLiveLimit: 25,
+            },
+            usage: { liveGenerationsToday: activeUser === "userA" ? 3 : 0, dailyLiveLimit: 25 },
+          });
+        }
+        if (url.endsWith("/api/auth/logout") && method === "POST") {
+          return jsonResponse({ ok: true });
+        }
+        if (url.endsWith("/api/health/status") || url.endsWith("/api/health")) {
+          return jsonResponse({
+            status: "ok",
+            service: "creativeflow-backend",
+            falConfigured: true,
+            cloudflareConfigured: true,
+            demoAvailable: true,
+            uploadLimits: { maxImageBytes: 15 * 1024 * 1024, maxVideoBytes: 5 * 1024 * 1024 },
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (url.endsWith("/api/health/agent")) {
+          return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+        }
+        if (url.endsWith("/api/conversations") && method === "GET") {
+          return jsonResponse({ conversations: [] });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      }),
+    );
+
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText(/username/i), { target: { value: "userA" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Password-123!" } });
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    const composerA = await screen.findByLabelText("Creative prompt");
+    fireEvent.change(composerA, { target: { value: "User A private draft prompt" } });
+    expect(composerA).toHaveValue("User A private draft prompt");
+
+    fireEvent.change(screen.getByLabelText("Preferred aspect ratio"), {
+      target: { value: "16:9" },
+    });
+    expect(screen.getByLabelText("Preferred aspect ratio")).toHaveValue("16:9");
+
+    // Open mobile sidebar & Settings modal
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
+    fireEvent.click(screen.getByRole("button", { name: /settings/i }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    // Close modal so logout button is clickable, then reopen? Logout can be clicked after closing or directly if accessible
+    fireEvent.click(screen.getByRole("button", { name: /close settings/i }));
+    fireEvent.click(screen.getByRole("button", { name: /sign out|log out/i }));
+    expect(await screen.findByRole("button", { name: /sign in/i })).toBeInTheDocument();
+
+    // Re-open test: sign in as userB and verify all transient UI state reset
+    fireEvent.change(screen.getByLabelText(/username/i), { target: { value: "userB" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Password-123!" } });
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    const composerB = await screen.findByLabelText("Creative prompt");
+    expect(composerB).toHaveValue("");
+    expect(screen.getByLabelText("Preferred aspect ratio")).toHaveValue("auto");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("prevents stale async callbacks and finally blocks from overwriting new user state (Phase K2 M-2)", async () => {
+    let activeUser = "userA";
+    let resolveUserASelect: ((res: Response) => void) | null = null;
+    let resolveUserBSelect: ((res: Response) => void) | null = null;
+    let resolveUserADelete: ((res: Response) => void) | null = null;
+    let resolveUserAUpload: ((res: Response) => void) | null = null;
+    let resolveUserASend: ((res: Response) => void) | null = null;
+    let resolveUserBSend: ((res: Response) => void) | null = null;
+    let resolveUserACancel: ((res: Response) => void) | null = null;
+    let resolveUserBCancel: ((res: Response) => void) | null = null;
+    let resolveUserAMe: ((res: Response) => void) | null = null;
+    const staleDeletes: string[] = [];
+
+    const makeConvDetail = (id: string, title: string, activeResponseId: string | null = null) => ({
+      conversation: {
+        id,
+        falConversationId: `fal_${id}`,
+        title,
+        categoryHint: "image",
+        mode: "live",
+        provider: "fal",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        activeResponseId,
+        messages: activeResponseId
+          ? [
+              {
+                id: `msg_${id}`,
+                role: "assistant",
+                text: "working",
+                createdAt: new Date().toISOString(),
+                responseId: activeResponseId,
+              },
+            ]
+          : [],
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+
+        if (url.endsWith("/api/auth/login") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { username?: string };
+          activeUser = body.username ?? "userA";
+          return jsonResponse({
+            token: `tok_${activeUser}`,
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            user: {
+              id: `uid_${activeUser}`,
+              username: activeUser,
+              displayName: `User ${activeUser}`,
+              role: "evaluator",
+              dailyLiveLimit: 25,
+            },
+            usage: { liveGenerationsToday: activeUser === "userA" ? 9 : 1, dailyLiveLimit: 25 },
+          });
+        }
+        if (url.endsWith("/api/auth/me") && method === "GET") {
+          if (activeUser === "userA") {
+            return new Promise<Response>((resolve) => {
+              resolveUserAMe = resolve;
+            });
+          }
+          return jsonResponse({
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            user: {
+              id: `uid_${activeUser}`,
+              username: activeUser,
+              displayName: `User ${activeUser}`,
+              role: "evaluator",
+              dailyLiveLimit: 25,
+            },
+            usage: { liveGenerationsToday: 1, dailyLiveLimit: 25 },
+          });
+        }
+        if (url.endsWith("/api/health/status") || url.endsWith("/api/health")) {
+          return jsonResponse({
+            status: "ok",
+            service: "creativeflow-backend",
+            falConfigured: true,
+            cloudflareConfigured: false,
+            demoAvailable: true,
+            uploadLimits: { maxImageBytes: 15 * 1024 * 1024, maxVideoBytes: 5 * 1024 * 1024 },
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (url.endsWith("/api/health/agent")) {
+          return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+        }
+        if (url.endsWith("/api/conversations") && method === "GET") {
+          return jsonResponse({
+            conversations:
+              activeUser === "userA"
+                ? []
+                : [
+                    {
+                      id: "conv_B",
+                      falConversationId: "fal_B",
+                      title: "User B Conv",
+                      categoryHint: "image",
+                      mode: "live",
+                      provider: "fal",
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                      messageCount: 1,
+                      lastMessagePreview: "hi",
+                      activeResponseId: "resp_B",
+                    },
+                  ],
+          });
+        }
+        if (url.includes("/api/conversations/conv_A") && method === "GET") {
+          return new Promise<Response>((resolve) => {
+            resolveUserASelect = resolve;
+          });
+        }
+        if (url.includes("/api/conversations/conv_B") && method === "GET") {
+          return new Promise<Response>((resolve) => {
+            resolveUserBSelect = resolve;
+          });
+        }
+        if (url.endsWith("/api/conversations/conv_B") && method === "DELETE") {
+          if (activeUser === "userA") {
+            return new Promise<Response>((resolve) => {
+              resolveUserADelete = resolve;
+            });
+          }
+          staleDeletes.push(url);
+          return jsonResponse({ deleted: true });
+        }
+        if (url.includes("/api/media/upload") && method === "POST") {
+          return new Promise<Response>((resolve) => {
+            resolveUserAUpload = resolve;
+          });
+        }
+        if (url.endsWith("/api/conversations/conv_A/messages") && method === "POST") {
+          return new Promise<Response>((resolve) => {
+            resolveUserASend = resolve;
+          });
+        }
+        if (url.endsWith("/api/conversations/conv_B/messages") && method === "POST") {
+          return new Promise<Response>((resolve) => {
+            resolveUserBSend = resolve;
+          });
+        }
+        if (url.endsWith("/api/responses/resp_A/cancel") && method === "POST") {
+          return new Promise<Response>((resolve) => {
+            resolveUserACancel = resolve;
+          });
+        }
+        if (url.endsWith("/api/responses/resp_B/cancel") && method === "POST") {
+          return new Promise<Response>((resolve) => {
+            resolveUserBCancel = resolve;
+          });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      }),
+    );
+
+    const { result } = renderHook(() => useCreativeChat());
+    await waitFor(() => expect(result.current.authStatus).toBe("unauthenticated"));
+
+    // Log in as User A and start in-flight selectConversation + removeConversation
+    await act(async () => {
+      await result.current.login("userA", "Password-123!");
+    });
+    let selectAPromise!: Promise<void>;
+    let deleteAPromise!: Promise<void>;
+    act(() => {
+      selectAPromise = result.current.selectConversation("conv_A");
+      deleteAPromise = result.current.removeConversation("conv_B");
+    });
+
+    // Directly switch login to User B without prior logout (resets workspace state)
+    await act(async () => {
+      await result.current.login("userB", "Password-123!");
+    });
+    await waitFor(() => expect(result.current.conversations.map((c) => c.id)).toEqual(["conv_B"]));
+
+    // Start User B's selectConversation, verify stale User A select finally does NOT clear isLoadingConversation
+    let selectBPromise!: Promise<void>;
+    act(() => {
+      selectBPromise = result.current.selectConversation("conv_B");
+    });
+    expect(result.current.isLoadingConversation).toBe(true);
+
+    await act(async () => {
+      resolveUserASelect!(jsonResponse(makeConvDetail("conv_A", "Stale A")));
+      resolveUserADelete!(jsonResponse({ deleted: true }));
+      await Promise.all([selectAPromise, deleteAPromise]);
+    });
+    expect(result.current.isLoadingConversation).toBe(true);
+    expect(result.current.conversations.map((c) => c.id)).toEqual(["conv_B"]);
+
+    await act(async () => {
+      resolveUserBSelect!(jsonResponse(makeConvDetail("conv_B", "User B Conv", "resp_B")));
+      await selectBPromise;
+    });
+    expect(result.current.isLoadingConversation).toBe(false);
+    expect(result.current.activeConversation?.id).toBe("conv_B");
+
+    // Start User B sendPrompt + cancelGeneration and verify stale User A finally cannot clear them
+    await act(async () => {
+      await result.current.login("userA", "Password-123!");
+    });
+    act(() => {
+      result.current.selectConversation("conv_A");
+    });
+    await act(async () => {
+      resolveUserASelect!(jsonResponse(makeConvDetail("conv_A", "User A Conv", "resp_A")));
+      await Promise.resolve();
+    });
+    let sendAPromise!: Promise<boolean>;
+    let cancelAPromise!: Promise<void>;
+    let uploadAPromise!: Promise<void>;
+    act(() => {
+      sendAPromise = result.current.sendPrompt("User A prompt");
+      cancelAPromise = result.current.cancelGeneration("resp_A");
+      uploadAPromise = result.current.attachUploadedFiles([
+        new File([new Uint8Array([137, 80, 78, 71])], "a.png", { type: "image/png" }),
+      ]);
+    });
+
+    await act(async () => {
+      await result.current.login("userB", "Password-123!");
+    });
+    let selectB2!: Promise<void>;
+    act(() => {
+      selectB2 = result.current.selectConversation("conv_B");
+    });
+    await act(async () => {
+      resolveUserBSelect!(jsonResponse(makeConvDetail("conv_B", "User B Conv", "resp_B")));
+      await selectB2;
+    });
+    let sendBPromise!: Promise<boolean>;
+    let cancelBPromise!: Promise<void>;
+    act(() => {
+      sendBPromise = result.current.sendPrompt("User B prompt");
+      cancelBPromise = result.current.cancelGeneration("resp_B");
+    });
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.cancellingResponseId).toBe("resp_B");
+
+    // Resolve stale User A promises: must NOT clear User B's loading/streaming/cancelling/usage
+    await act(async () => {
+      resolveUserASend!(
+        new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "a_msg_stale",
+                snapshot: {
+                  responseId: "resp_A",
+                  conversationId: "conv_A",
+                  falConversationId: "fal_A",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 1,
+                  outputText: "stale output",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [],
+                  finalArtifactIds: [],
+                  pendingInputs: [],
+                  error: null,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      resolveUserACancel!(
+        jsonResponse({
+          assistantMessageId: "a_msg",
+          snapshot: {
+            responseId: "resp_A",
+            conversationId: "conv_A",
+            falConversationId: "fal_A",
+            status: "cancelled",
+            phase: "finished",
+            sequenceNumber: 2,
+            outputText: "",
+            planSummary: null,
+            operations: [],
+            activities: [],
+            artifacts: [],
+            finalArtifactIds: [],
+            pendingInputs: [],
+            error: null,
+            stopped: true,
+            terminal: true,
+          },
+        }),
+      );
+      resolveUserAUpload?.(
+        jsonResponse({
+          attachment: {
+            id: "upl_stale",
+            kind: "upload",
+            mediaType: "image",
+            mimeType: "image/png",
+            label: "a.png",
+            previewUrl: "/api/media/uploads/conv_A/upl_stale",
+          },
+        }),
+      );
+      resolveUserAMe?.(
+        jsonResponse({
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          user: { id: "uid_userA", username: "userA", displayName: "A", role: "evaluator", dailyLiveLimit: 25 },
+          usage: { liveGenerationsToday: 99, dailyLiveLimit: 25 },
+        }),
+      );
+      await Promise.all([sendAPromise, cancelAPromise, uploadAPromise]);
+    });
+
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.cancellingResponseId).toBe("resp_B");
+    expect(result.current.usageStats?.liveGenerationsToday).toBe(1);
+    expect(result.current.activeConversation?.id).toBe("conv_B");
+    expect(staleDeletes).toEqual([]);
+
+    // Finish User B promises cleanly
+    await act(async () => {
+      resolveUserBSend!(
+        new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "b_msg",
+                snapshot: {
+                  responseId: "resp_B_2",
+                  conversationId: "conv_B",
+                  falConversationId: "fal_B",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 1,
+                  outputText: "User B result",
+                  planSummary: null,
+                  operations: [],
+                  activities: [],
+                  artifacts: [],
+                  finalArtifactIds: [],
+                  pendingInputs: [],
+                  error: null,
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      resolveUserBCancel!(
+        jsonResponse({
+          assistantMessageId: "b_msg",
+          snapshot: {
+            responseId: "resp_B",
+            conversationId: "conv_B",
+            falConversationId: "fal_B",
+            status: "cancelled",
+            phase: "finished",
+            sequenceNumber: 2,
+            outputText: "",
+            planSummary: null,
+            operations: [],
+            activities: [],
+            artifacts: [],
+            finalArtifactIds: [],
+            pendingInputs: [],
+            error: null,
+            stopped: true,
+            terminal: true,
+          },
+        }),
+      );
+      await Promise.all([sendBPromise, cancelBPromise]);
+    });
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.cancellingResponseId).toBeNull();
+  });
+
+  it("rejects oversized or disabled video uploads client-side before calling upload API (Phase K2 M-3)", async () => {
+    const uploadCalls: string[] = [];
+    let configuredMaxVideoBytes = 5 * 1024 * 1024;
+
+    stubAuthenticatedFetch(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/health") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          uploadLimits: {
+            maxImageBytes: 15 * 1024 * 1024,
+            maxVideoBytes: configuredMaxVideoBytes,
+          },
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent")) {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        uploadCalls.push("createConversation");
+        return jsonResponse({
+          conversation: {
+            id: "conv_upload_ok",
+            falConversationId: null,
+            title: "Upload test",
+            categoryHint: "general",
+            mode: "live",
+            provider: "auto",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [],
+          },
+        }, 201);
+      }
+      if (url.includes("/api/media/upload") && method === "POST") {
+        uploadCalls.push("uploadMedia");
+        return jsonResponse({
+          attachment: {
+            id: "upl_ok_img",
+            kind: "upload",
+            mediaType: "image",
+            mimeType: "image/png",
+            label: "ok.png",
+            previewUrl: "/api/media/uploads/conv_upload_ok/upl_ok_img",
+          },
+        }, 201);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    render(<App />);
+    const fileInput = await screen.findByLabelText("Upload reference image or video");
+    expect(fileInput.getAttribute("accept")).toContain("video/mp4");
+
+    // Oversized video (> 5 MiB) rejected client-side without calling API
+    const bigVideo = new File(["x"], "clip.mp4", { type: "video/mp4" });
+    Object.defineProperty(bigVideo, "size", { value: 5 * 1024 * 1024 + 1 });
+    fireEvent.change(fileInput, { target: { files: [bigVideo] } });
+
+    expect(await screen.findByText(/exceeds the 5 MiB limit.*Video Studio V2/i)).toBeInTheDocument();
+    expect(uploadCalls).toEqual([]);
+
+    // When backend disables video uploads (maxVideoBytes = 0), accept omits video and upload is blocked
+    configuredMaxVideoBytes = 0;
+    cleanup();
+    render(<App />);
+    const disabledInput = await screen.findByLabelText("Upload reference image or video");
+    await waitFor(() => {
+      expect(disabledInput.getAttribute("accept")).not.toContain("video/mp4");
+    });
+
+    const smallVideo = new File(["x"], "tiny.mp4", { type: "video/mp4" });
+    fireEvent.change(disabledInput, { target: { files: [smallVideo] } });
+    expect(await screen.findByText(/video uploads are disabled.*Video Studio V2/i)).toBeInTheDocument();
+    expect(uploadCalls).toEqual([]);
+
+    // Valid small PNG image still uploads cleanly
+    const validPng = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "ok.png", {
+      type: "image/png",
+    });
+    fireEvent.change(disabledInput, { target: { files: [validPng] } });
+    await waitFor(() => {
+      expect(uploadCalls).toEqual(["createConversation", "uploadMedia"]);
+    });
+  });
+
+  it("drops stale submitAnswer, reconnectStream, SSE callbacks, and active ops during logout (Phase K3 L-5)", async () => {
+    let activeUser = "userA";
+    let resolveLogout: ((res: Response) => void) | null = null;
+    let resolveAnswerA: ((res: Response) => void) | null = null;
+    let resolveAnswerB: ((res: Response) => void) | null = null;
+    let resolveReconnectA: ((res: Response) => void) | null = null;
+    let resolveReconnectB: ((res: Response) => void) | null = null;
+    let resolveSelectB: ((res: Response) => void) | null = null;
+    let resolveSelectA: ((res: Response) => void) | null = null;
+    let resolveSendA: ((res: Response) => void) | null = null;
+
+    const makeSnapshot = (responseId: string, convId: string, text: string, terminal: boolean) => ({
+      responseId,
+      conversationId: convId,
+      falConversationId: `fal_${convId}`,
+      status: terminal ? "completed" : "in_progress",
+      phase: terminal ? "finished" : "running",
+      sequenceNumber: terminal ? 2 : 1,
+      outputText: text,
+      planSummary: null,
+      operations: [],
+      activities: [],
+      artifacts: [],
+      finalArtifactIds: [],
+      pendingInputs: [],
+      error: null,
+      stopped: terminal,
+      terminal,
+    });
+
+    const makeConvDetail = (id: string, title: string, responseId: string) => ({
+      conversation: {
+        id,
+        falConversationId: `fal_${id}`,
+        title,
+        categoryHint: "image",
+        mode: "live",
+        provider: "fal",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        activeResponseId: responseId,
+        messages: [
+          {
+            id: `msg_${id}`,
+            role: "assistant",
+            text: "initial",
+            createdAt: new Date().toISOString(),
+            responseId,
+            snapshot: makeSnapshot(responseId, id, "initial", false),
+          },
+        ],
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+
+        if (url.endsWith("/api/auth/login") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { username?: string };
+          activeUser = body.username ?? "userA";
+          return jsonResponse({
+            token: `tok_${activeUser}`,
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            user: {
+              id: `uid_${activeUser}`,
+              username: activeUser,
+              displayName: `User ${activeUser}`,
+              role: "evaluator",
+              dailyLiveLimit: 25,
+            },
+            usage: { liveGenerationsToday: 0, dailyLiveLimit: 25 },
+          });
+        }
+        if (url.endsWith("/api/auth/logout") && method === "POST") {
+          return new Promise<Response>((resolve) => {
+            resolveLogout = resolve;
+          });
+        }
+        if (url.endsWith("/api/health/status") || url.endsWith("/api/health")) {
+          return jsonResponse({
+            status: "ok",
+            service: "creativeflow-backend",
+            falConfigured: true,
+            cloudflareConfigured: false,
+            demoAvailable: true,
+            uploadLimits: { maxImageBytes: 15 * 1024 * 1024, maxVideoBytes: 5 * 1024 * 1024 },
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (url.endsWith("/api/health/agent")) {
+          return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+        }
+        if (url.endsWith("/api/conversations") && method === "GET") {
+          return jsonResponse({ conversations: [] });
+        }
+        if (url.endsWith("/api/conversations/conv_A?sync=true")) {
+          return new Promise<Response>((resolve) => {
+            resolveSelectA = resolve;
+          });
+        }
+        if (url.endsWith("/api/conversations/conv_B?sync=true")) {
+          return new Promise<Response>((resolve) => {
+            resolveSelectB = resolve;
+          });
+        }
+        if (url.endsWith("/api/responses/resp_A/answer")) {
+          return new Promise<Response>((resolve) => {
+            resolveAnswerA = resolve;
+          });
+        }
+        if (url.endsWith("/api/responses/resp_B/answer")) {
+          return new Promise<Response>((resolve) => {
+            resolveAnswerB = resolve;
+          });
+        }
+        if (url.endsWith("/api/responses/resp_A/stream")) {
+          return new Promise<Response>((resolve) => {
+            resolveReconnectA = resolve;
+          });
+        }
+        if (url.endsWith("/api/responses/resp_B/stream")) {
+          return new Promise<Response>((resolve) => {
+            resolveReconnectB = resolve;
+          });
+        }
+        if (url.endsWith("/api/conversations/conv_A/messages")) {
+          return new Promise<Response>((resolve) => {
+            resolveSendA = resolve;
+          });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      }),
+    );
+
+    const { result } = renderHook(() => useCreativeChat());
+    await waitFor(() => expect(result.current.authStatus).toBe("unauthenticated"));
+
+    // 1. Stale submitAnswer SSE + finally cannot overwrite User B state
+    await act(async () => {
+      await result.current.login("userA", "Password-123!");
+    });
+    let selectAPromise!: Promise<void>;
+    act(() => {
+      selectAPromise = result.current.selectConversation("conv_A");
+    });
+    await act(async () => {
+      resolveSelectA!(jsonResponse(makeConvDetail("conv_A", "Conv A", "resp_A")));
+      await selectAPromise;
+    });
+
+    let answerAPromise!: Promise<void>;
+    act(() => {
+      answerAPromise = result.current.submitAnswer("resp_A", "in_A", {
+        kind: "approval",
+        decision: "approve",
+      });
+    });
+
+    await act(async () => {
+      await result.current.login("userB", "Password-123!");
+    });
+    let selectBPromise!: Promise<void>;
+    act(() => {
+      selectBPromise = result.current.selectConversation("conv_B");
+    });
+    await act(async () => {
+      resolveSelectB!(jsonResponse(makeConvDetail("conv_B", "Conv B", "resp_B")));
+      await selectBPromise;
+    });
+
+    let answerBPromise!: Promise<void>;
+    act(() => {
+      answerBPromise = result.current.submitAnswer("resp_B", "in_B", {
+        kind: "approval",
+        decision: "approve",
+      });
+    });
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.submittingInputId).toBe("in_B");
+
+    await act(async () => {
+      resolveAnswerA!(
+        new Response(
+          createSseStream([
+            {
+              event: "snapshot",
+              data: {
+                assistantMessageId: "msg_A",
+                snapshot: makeSnapshot("resp_A", "conv_A", "STALE_A_SNAPSHOT", false),
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "msg_A",
+                snapshot: makeSnapshot("resp_A", "conv_A", "STALE_A_DONE", true),
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      await answerAPromise;
+    });
+
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.submittingInputId).toBe("in_B");
+    expect(result.current.activeConversation?.id).toBe("conv_B");
+    expect(result.current.activeConversation?.messages[0].text).toBe("initial");
+
+    await act(async () => {
+      resolveAnswerB!(
+        new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "msg_conv_B",
+                snapshot: makeSnapshot("resp_B", "conv_B", "User B Approved", true),
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      await answerBPromise;
+    });
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.submittingInputId).toBeNull();
+    expect(result.current.activeConversation?.messages[0].text).toBe("User B Approved");
+
+    // 2. Stale reconnectStream SSE + finally cannot clear User B isStreaming
+    await act(async () => {
+      await result.current.login("userA", "Password-123!");
+    });
+    act(() => {
+      selectAPromise = result.current.selectConversation("conv_A");
+    });
+    await act(async () => {
+      resolveSelectA!(jsonResponse(makeConvDetail("conv_A", "Conv A", "resp_A")));
+      await selectAPromise;
+    });
+    let reconnectAPromise!: Promise<void>;
+    act(() => {
+      reconnectAPromise = result.current.reconnectStream("resp_A");
+    });
+
+    await act(async () => {
+      await result.current.login("userB", "Password-123!");
+    });
+    act(() => {
+      selectBPromise = result.current.selectConversation("conv_B");
+    });
+    await act(async () => {
+      resolveSelectB!(jsonResponse(makeConvDetail("conv_B", "Conv B", "resp_B")));
+      await selectBPromise;
+    });
+    let reconnectBPromise!: Promise<void>;
+    act(() => {
+      reconnectBPromise = result.current.reconnectStream("resp_B");
+    });
+    expect(result.current.isStreaming).toBe(true);
+
+    await act(async () => {
+      resolveReconnectA!(
+        new Response(
+          createSseStream([
+            {
+              event: "error",
+              data: {
+                assistantMessageId: "msg_A",
+                responseId: "resp_A",
+                code: "STALE_ERR",
+                message: "Should be dropped",
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      await reconnectAPromise;
+    });
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.activeConversation?.messages[0].clientError).toBeUndefined();
+
+    await act(async () => {
+      resolveReconnectB!(
+        new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "msg_conv_B",
+                snapshot: makeSnapshot("resp_B", "conv_B", "Reconnected B", true),
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      await reconnectBPromise;
+    });
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.activeConversation?.messages[0].text).toBe("Reconnected B");
+
+    // 3. Logout during an active sendPrompt immediately invalidates stale responses before logout finishes
+    await act(async () => {
+      await result.current.login("userA", "Password-123!");
+    });
+    act(() => {
+      selectAPromise = result.current.selectConversation("conv_A");
+    });
+    await act(async () => {
+      resolveSelectA!(jsonResponse(makeConvDetail("conv_A", "Conv A", "resp_A")));
+      await selectAPromise;
+    });
+    let sendAPromise!: Promise<boolean>;
+    let logoutPromise!: Promise<void>;
+    act(() => {
+      sendAPromise = result.current.sendPrompt("In-flight before logout");
+      logoutPromise = result.current.logout();
+    });
+
+    await act(async () => {
+      resolveSendA!(
+        new Response(
+          createSseStream([
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "msg_A_late",
+                snapshot: makeSnapshot("resp_A_late", "conv_A", "LATE_AFTER_LOGOUT", true),
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      );
+      await sendAPromise;
+    });
+    expect(result.current.activeConversation?.messages.some((m) => m.text === "LATE_AFTER_LOGOUT")).toBe(false);
+
+    await act(async () => {
+      resolveLogout!(jsonResponse({ loggedOut: true }));
+      await logoutPromise;
+    });
+    expect(result.current.authStatus).toBe("unauthenticated");
+    expect(result.current.activeConversation).toBeNull();
+  });
+
+  it("blocks unsafe javascript: URLs on non-image/video artifact fallback links (Phase K5-C)", () => {
+    const convId = "11111111-1111-4111-8111-111111111111";
+    const { rerender } = render(
+      <MediaResultCard
+        conversationId={convId}
+        artifact={{
+          id: "art_unsafe",
+          kind: "file",
+          files: [
+            {
+              role: "primary",
+              url: "javascript:alert(1)",
+              mimeType: "application/octet-stream",
+              urlExpiresAt: null,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: /Open asset/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/unsafe URL scheme/i)).toBeInTheDocument();
+
+    rerender(
+      <MediaResultCard
+        conversationId={convId}
+        artifact={{
+          id: "art_safe",
+          kind: "file",
+          files: [
+            {
+              role: "primary",
+              url: "https://fal.media/files/model.glb",
+              mimeType: "model/gltf-binary",
+              urlExpiresAt: null,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByRole("link", { name: /Open asset/i })).toHaveAttribute(
+      "href",
+      "https://fal.media/files/model.glb",
+    );
+  });
+
+  it("supports direct /login navigation, missing-credential validation, protected route redirects, authenticated /login redirect, and sign-out return to /login", async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      requestedUrls.push(`${method} ${url}`);
+
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        return jsonResponse({
+          token: "route_eval_token",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          ...TEST_AUTH_SESSION,
+        });
+      }
+      if (url.endsWith("/api/auth/me") && method === "GET") {
+        return jsonResponse({
+          ...TEST_AUTH_SESSION,
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        });
+      }
+      if (url.endsWith("/api/auth/logout") && method === "POST") {
+        return jsonResponse({ loggedOut: true });
+      }
+      if (url.endsWith("/api/health/status") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: false,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      // 1. Direct navigation to /login renders LoginScreen with Sign In nav link and validates blank submits locally
+      window.history.replaceState(null, "", "/login");
+      render(<App />);
+      expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+      const signInNavLink = screen.getByRole("link", { name: "Sign In" });
+      expect(signInNavLink).toHaveAttribute("href", "/login");
+      expect(signInNavLink).toHaveAttribute("aria-current", "page");
+
+      const submitBtn = screen.getByRole("button", { name: /Sign In to Studio/i });
+      fireEvent.click(submitBtn);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Please enter both your evaluator username and password.",
+      );
+      expect(requestedUrls).toHaveLength(0);
+
+      fireEvent.change(screen.getByLabelText("Evaluator Username"), {
+        target: { value: "evaluator1" },
+      });
+      fireEvent.click(submitBtn);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Please enter both your evaluator username and password.",
+      );
+      expect(requestedUrls).toHaveLength(0);
+
+      cleanup();
+
+      // 2. Unauthenticated navigation to a protected path redirects to /login and blocks private API calls
+      window.history.replaceState(null, "", "/conversations/123");
+      render(<App />);
+      expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/login");
+      });
+      expect(requestedUrls).toHaveLength(0);
+
+      // Browser popstate back to / while unauthenticated redirects back to /login
+      act(() => {
+        window.history.pushState(null, "", "/");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/login");
+      });
+      expect(screen.getByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+
+      // 3. Valid login from /login navigates cleanly to /
+      fireEvent.change(screen.getByLabelText("Evaluator Username"), {
+        target: { value: "evaluator1" },
+      });
+      fireEvent.change(screen.getByLabelText("Password"), {
+        target: { value: "ValidPassword-2026!" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Sign In to Studio/i }));
+
+      expect(await screen.findByText("Describe what you want to create.")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/");
+      });
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("route_eval_token");
+
+      cleanup();
+
+      // 4. Already-authenticated direct navigation to /login restores session and redirects to /
+      window.history.replaceState(null, "", "/login");
+      render(<App />);
+      expect(await screen.findByText("Describe what you want to create.")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/");
+      });
+
+      // 5. Logout clears token and returns URL to /login
+      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+      expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/login");
+      });
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 });

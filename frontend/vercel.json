@@ -4,5 +4,36 @@
       "source": "/(.*)",
       "destination": "/index.html"
     }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=()"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' https://creativeflow-ai-9gef.onrender.com; img-src 'self' blob: https://creativeflow-ai-9gef.onrender.com https://fal.media https://*.fal.media https://fal.ai https://*.fal.ai https://fal.run https://*.fal.run https://storage.googleapis.com; media-src 'self' blob: https://creativeflow-ai-9gef.onrender.com https://fal.media https://*.fal.media https://storage.googleapis.com; upgrade-insecure-requests"
+        }
+      ]
+    }
   ]
 }

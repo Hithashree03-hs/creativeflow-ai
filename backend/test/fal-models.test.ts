@@ -18,9 +18,11 @@ import {
   resolveAuthorizedFalEditModel,
   resolveAuthorizedFalTextModel,
 } from "../src/config/falModels.js";
+import { createAuthService } from "../src/services/authService.js";
 import { createCloudflareImageService } from "../src/services/cloudflareImage.js";
 import { createFalAgentService, mapSdkError } from "../src/services/falAgent.js";
-import { InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { InMemoryAuthStore, InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { seedAndLoginTestEvaluator } from "./testHelpers.js";
 
 function makeView(overrides: {
   id?: string;
@@ -124,10 +126,15 @@ test("Agent SDK responses.create always pins preferredModels and never defaults 
   } as unknown as AgentClient;
 
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService: createFalAgentService(() => mockAgent),
     cloudflareService: null,
+    rateLimitConfig: { generationMax: 100, apiMax: 500 },
   });
 
   const server = app.listen(0, "127.0.0.1");
@@ -136,12 +143,13 @@ test("Agent SDK responses.create always pins preferredModels and never defaults 
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const conv = store.create({ categoryHint: "image", mode: "live" });
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
+    const conv = await store.create(user.userId, { categoryHint: "image", mode: "live" });
 
     // 1. Omitted falModel defaults to economical fal-ai/flux/schnell
     const resDefault = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: "Studio ceramic mug" }),
     });
     assert.equal(resDefault.status, 200);
@@ -156,7 +164,7 @@ test("Agent SDK responses.create always pins preferredModels and never defaults 
     for (const modelId of AUTHORIZED_FAL_TEXT_MODEL_IDS) {
       const resModel = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Minimalist glass bottle", falModel: modelId }),
       });
       assert.equal(resModel.status, 200);
@@ -172,7 +180,7 @@ test("Agent SDK responses.create always pins preferredModels and never defaults 
     const countBeforeBad = capturedRequests.length;
     const badRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Minimalist glass bottle",
         falModel: "google/nano-banana-3",
@@ -183,6 +191,7 @@ test("Agent SDK responses.create always pins preferredModels and never defaults 
     assert.equal(badJson.error.code, "FAL_MODEL_NOT_AUTHORIZED");
     assert.equal(capturedRequests.length, countBeforeBad);
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });
@@ -229,8 +238,12 @@ test("Runtime operation guard cancels and blocks Agent SDK turns that emit unaut
   } as unknown as AgentClient;
 
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService: createFalAgentService(() => mockAgent),
     cloudflareService: null,
   });
@@ -241,10 +254,11 @@ test("Runtime operation guard cancels and blocks Agent SDK turns that emit unaut
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const conv = store.create({ categoryHint: "image", mode: "live" });
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
+    const conv = await store.create(user.userId, { categoryHint: "image", mode: "live" });
     const res = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: "Make it warmer" }),
     });
     assert.equal(res.status, 200);
@@ -255,6 +269,7 @@ test("Runtime operation guard cancels and blocks Agent SDK turns that emit unaut
     assert.match(String(errorFrame.data.message), /google\/nano-banana-3\/edit/);
     assert.deepEqual(cancelledIds, ["resp_bad_stream"]);
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });
@@ -289,8 +304,12 @@ test("Live video generation is blocked honestly without invoking fal video endpo
   });
 
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService: createFalAgentService(() => mockAgent),
     cloudflareService,
   });
@@ -301,9 +320,10 @@ test("Live video generation is blocked honestly without invoking fal video endpo
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
     const vidConvRes = await fetch(`${baseUrl}/api/conversations`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ categoryHint: "video", mode: "live" }),
     });
     assert.equal(vidConvRes.status, 201);
@@ -313,17 +333,17 @@ test("Live video generation is blocked honestly without invoking fal video endpo
 
     const vidMsg = await fetch(`${baseUrl}/api/conversations/${vidConv.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: "Coastal cliffs at golden hour" }),
     });
     assert.equal(vidMsg.status, 403);
     const vidErr = (await vidMsg.json()) as { error: { code: string } };
     assert.equal(vidErr.error.code, "FAL_VIDEO_NOT_AUTHORIZED");
 
-    const generalConv = store.create({ categoryHint: "general", mode: "live" });
+    const generalConv = await store.create(user.userId, { categoryHint: "general", mode: "live" });
     const promptVidMsg = await fetch(`${baseUrl}/api/conversations/${generalConv.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: "Generate a 5-second drone video over ocean waves" }),
     });
     assert.equal(promptVidMsg.status, 403);
@@ -334,6 +354,7 @@ test("Live video generation is blocked honestly without invoking fal video endpo
     assert.equal(agentRespCalls, 0);
     assert.equal(cfCalls, 0);
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });

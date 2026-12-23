@@ -49,6 +49,31 @@ export interface FalModelCatalog {
   videoSupported: boolean;
 }
 
+export interface EvaluatorUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: "evaluator" | "admin";
+  dailyLiveLimit: number;
+}
+
+export interface AuthSessionUsage {
+  liveGenerationsToday: number;
+  dailyLiveLimit: number;
+}
+
+export interface AuthSessionResponse {
+  token?: string;
+  expiresAt: string | null;
+  user: EvaluatorUser;
+  usage: AuthSessionUsage;
+}
+
+export interface UploadLimits {
+  maxImageBytes: number;
+  maxVideoBytes: number;
+}
+
 export interface HealthStatus {
   status: string;
   service: string;
@@ -57,7 +82,7 @@ export interface HealthStatus {
   cloudflareConfigured?: boolean;
   cloudflareModel?: string;
   demoAvailable?: boolean;
-  nodeVersion: string;
+  uploadLimits?: UploadLimits;
   timestamp: string;
 }
 
@@ -99,6 +124,7 @@ export interface NormalizedArtifactFile {
   url: string;
   mimeType: string;
   urlExpiresAt: string | null;
+  downloadUrl?: string;
 }
 
 export interface NormalizedArtifact {
@@ -107,6 +133,8 @@ export interface NormalizedArtifact {
   mediaType?: "image" | "video" | "audio" | "3d";
   producedBy?: string;
   isDemoSample?: boolean;
+  isDemoPlaceholder?: boolean;
+  demoCategory?: string;
   files: NormalizedArtifactFile[];
 }
 

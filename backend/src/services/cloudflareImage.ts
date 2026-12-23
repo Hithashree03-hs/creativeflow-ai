@@ -4,7 +4,7 @@ import {
   normalizeCloudflareAccountId,
   normalizeCloudflareApiToken,
 } from "../config/env.js";
-import { HttpError } from "../middleware/errorHandler.js";
+import { HttpError, scrubErrorMessageForClient } from "../middleware/errorHandler.js";
 import type {
   AnswerSubmissionInput,
   NormalizedActivity,
@@ -45,7 +45,12 @@ export interface CloudflareImageServiceOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   steps?: number;
+  maxEntries?: number;
+  ttlMs?: number;
 }
+
+const DEFAULT_CLOUDFLARE_MAX_ENTRIES = 200;
+const DEFAULT_CLOUDFLARE_TTL_MS = 60 * 60 * 1000;
 
 export interface CloudflareImageService extends FalAgentService {
   isConfigured(): boolean;
@@ -61,6 +66,13 @@ export interface CloudflareImageService extends FalAgentService {
 interface CloudflareConversationState {
   id: string;
   title: string;
+  createdAt: number;
+}
+
+interface CloudflareArtifactEntry {
+  artifact: NormalizedArtifact;
+  conversationId: string;
+  storedAt: number;
 }
 
 interface CloudflareRunState {
@@ -70,6 +82,7 @@ interface CloudflareRunState {
   prompt: string;
   snapshot: NormalizedAgentSnapshot;
   cancelled: boolean;
+  finishedAt?: number;
   fetchAbortController: AbortController;
   listeners: Set<() => void>;
 }
@@ -322,10 +335,116 @@ export function createCloudflareImageService(
     Math.max(1, Math.trunc(options.steps ?? CLOUDFLARE_DEFAULT_STEPS)),
   );
 
+  const maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_CLOUDFLARE_MAX_ENTRIES);
+  const maxStoredAssets = Math.max(1, Math.min(CLOUDFLARE_MAX_STORED_ASSETS, maxEntries));
+  const ttlMs = Math.max(1, options.ttlMs ?? DEFAULT_CLOUDFLARE_TTL_MS);
+
   const conversations = new Map<string, CloudflareConversationState>();
   const runs = new Map<string, CloudflareRunState>();
-  const artifacts = new Map<string, NormalizedArtifact>();
+  const artifacts = new Map<string, CloudflareArtifactEntry>();
   const generatedAssets = new Map<string, CloudflareGeneratedAsset>();
+
+  function isTerminalRun(run: CloudflareRunState): boolean {
+    return run.cancelled || run.snapshot.terminal;
+  }
+
+  function pruneCaches(now = Date.now()): void {
+    // 1. Evict terminal/cancelled runs past TTL or exceeding maxEntries; never evict active runs.
+    for (const [responseId, run] of runs.entries()) {
+      if (!isTerminalRun(run)) continue;
+      const finishedAt = run.finishedAt ?? now;
+      if (now - finishedAt >= ttlMs) {
+        runs.delete(responseId);
+      }
+    }
+    while (runs.size > maxEntries) {
+      let oldestId: string | undefined;
+      let oldestFinishedAt = Number.POSITIVE_INFINITY;
+      for (const [responseId, run] of runs.entries()) {
+        if (!isTerminalRun(run)) continue;
+        const finishedAt = run.finishedAt ?? now;
+        if (finishedAt < oldestFinishedAt) {
+          oldestFinishedAt = finishedAt;
+          oldestId = responseId;
+        }
+      }
+      if (!oldestId) break;
+      runs.delete(oldestId);
+    }
+
+    const activeCfConversationIds = new Set<string>();
+    const protectedArtifactIds = new Set<string>();
+    for (const run of runs.values()) {
+      if (isTerminalRun(run)) continue;
+      activeCfConversationIds.add(run.cfConversationId);
+      for (const id of run.snapshot.finalArtifactIds) protectedArtifactIds.add(id);
+      for (const art of run.snapshot.artifacts) protectedArtifactIds.add(art.id);
+    }
+
+    // 2. Evict unreferenced conversations past TTL or exceeding maxEntries.
+    for (const [cfConvId, conv] of conversations.entries()) {
+      if (activeCfConversationIds.has(cfConvId)) continue;
+      if (now - conv.createdAt >= ttlMs) {
+        conversations.delete(cfConvId);
+      }
+    }
+    while (conversations.size > maxEntries) {
+      let oldestConvId: string | undefined;
+      let oldestCreatedAt = Number.POSITIVE_INFINITY;
+      for (const [cfConvId, conv] of conversations.entries()) {
+        if (activeCfConversationIds.has(cfConvId)) continue;
+        if (conv.createdAt < oldestCreatedAt) {
+          oldestCreatedAt = conv.createdAt;
+          oldestConvId = cfConvId;
+        }
+      }
+      if (!oldestConvId) break;
+      conversations.delete(oldestConvId);
+    }
+
+    // 3. Evict generatedAssets past TTL or exceeding maxStoredAssets.
+    for (const [key, asset] of generatedAssets.entries()) {
+      if (protectedArtifactIds.has(asset.artifactId)) continue;
+      if (now - asset.createdAt >= ttlMs) {
+        generatedAssets.delete(key);
+      }
+    }
+    while (generatedAssets.size > maxStoredAssets) {
+      let oldestKey: string | undefined;
+      for (const [key, asset] of generatedAssets.entries()) {
+        if (protectedArtifactIds.has(asset.artifactId)) continue;
+        oldestKey = key;
+        break;
+      }
+      if (!oldestKey) break;
+      generatedAssets.delete(oldestKey);
+    }
+
+    for (const asset of generatedAssets.values()) {
+      protectedArtifactIds.add(asset.artifactId);
+    }
+
+    // 4. Evict unreferenced artifacts past TTL or exceeding maxEntries.
+    for (const [artifactId, entry] of artifacts.entries()) {
+      if (protectedArtifactIds.has(artifactId)) continue;
+      if (now - entry.storedAt >= ttlMs) {
+        artifacts.delete(artifactId);
+      }
+    }
+    while (artifacts.size > maxEntries) {
+      let oldestArtifactId: string | undefined;
+      let oldestStoredAt = Number.POSITIVE_INFINITY;
+      for (const [artifactId, entry] of artifacts.entries()) {
+        if (protectedArtifactIds.has(artifactId)) continue;
+        if (entry.storedAt < oldestStoredAt) {
+          oldestStoredAt = entry.storedAt;
+          oldestArtifactId = artifactId;
+        }
+      }
+      if (!oldestArtifactId) break;
+      artifacts.delete(oldestArtifactId);
+    }
+  }
 
   function getCredentials(): { accountId?: string; apiToken?: string } {
     if (options.credentialProvider) {
@@ -366,13 +485,7 @@ export function createCloudflareImageService(
   function storeGeneratedAsset(asset: CloudflareGeneratedAsset): void {
     const key = makeAssetKey(asset.conversationId, asset.artifactId, asset.fileIndex);
     generatedAssets.set(key, asset);
-
-    if (generatedAssets.size > CLOUDFLARE_MAX_STORED_ASSETS) {
-      const oldestKey = generatedAssets.keys().next().value;
-      if (oldestKey) {
-        generatedAssets.delete(oldestKey);
-      }
-    }
+    pruneCaches(asset.createdAt);
   }
 
   function notifyListeners(run: CloudflareRunState): void {
@@ -392,6 +505,10 @@ export function createCloudflareImageService(
       isDemo: false,
       sequenceNumber: run.snapshot.sequenceNumber + 1,
     };
+    if (run.snapshot.terminal && run.finishedAt === undefined) {
+      run.finishedAt = Date.now();
+      pruneCaches(run.finishedAt);
+    }
     notifyListeners(run);
   }
 
@@ -549,7 +666,12 @@ export function createCloudflareImageService(
           },
         ],
       };
-      artifacts.set(artifactId, artifact);
+      artifacts.set(artifactId, {
+        artifact,
+        conversationId: run.conversationId,
+        storedAt: Date.now(),
+      });
+      pruneCaches();
 
       const durationMs = Math.max(1, Date.now() - startedAt);
       updateSnapshot(run, {
@@ -592,6 +714,7 @@ export function createCloudflareImageService(
         apiToken,
       );
       const mapped = mapSdkError(mappedHttpErr);
+      const safeClientMessage = scrubErrorMessageForClient(mapped.message);
       logSafeAgentError("Cloudflare Workers AI image generation", mapped);
 
       const durationMs = Math.max(1, Date.now() - startedAt);
@@ -603,7 +726,7 @@ export function createCloudflareImageService(
           {
             ...runningOp,
             status: "failed",
-            error: { code: mapped.code, message: mapped.message },
+            error: { code: mapped.code, message: safeClientMessage },
             progress: {
               completed: 1,
               total: 2,
@@ -618,7 +741,7 @@ export function createCloudflareImageService(
             durationMs,
           },
         ],
-        error: { code: mapped.code, message: mapped.message },
+        error: { code: mapped.code, message: safeClientMessage },
         stopped: true,
         terminal: true,
       });
@@ -646,17 +769,24 @@ export function createCloudflareImageService(
     },
 
     abortConversationRuns(conversationId: string): void {
-      for (const run of runs.values()) {
+      for (const [responseId, run] of runs.entries()) {
         if (run.conversationId !== conversationId) continue;
         run.cancelled = true;
+        run.finishedAt = run.finishedAt ?? Date.now();
         run.fetchAbortController.abort();
         notifyListeners(run);
+        runs.delete(responseId);
       }
 
       for (const [key, asset] of generatedAssets.entries()) {
         if (asset.conversationId === conversationId) {
           generatedAssets.delete(key);
           artifacts.delete(asset.artifactId);
+        }
+      }
+      for (const [artifactId, entry] of artifacts.entries()) {
+        if (entry.conversationId === conversationId) {
+          artifacts.delete(artifactId);
         }
       }
     },
@@ -714,10 +844,13 @@ export function createCloudflareImageService(
 
     async createConversation(title?: string): Promise<string> {
       const id = `cf_conv_${randomUUID()}`;
+      const now = Date.now();
       conversations.set(id, {
         id,
         title: title?.slice(0, 80) || "Cloudflare Image Studio",
+        createdAt: now,
       });
+      pruneCaches(now);
       return id;
     },
 
@@ -795,6 +928,7 @@ export function createCloudflareImageService(
         fetchAbortController: new AbortController(),
         listeners: new Set(),
       };
+      pruneCaches();
       runs.set(responseId, run);
 
       void executeCloudflareGeneration(run);
@@ -815,7 +949,16 @@ export function createCloudflareImageService(
       let lastYieldedSeq = run.snapshot.sequenceNumber;
       yield run.snapshot;
 
-      while (!run.snapshot.stopped && !run.cancelled && !streamOptions.signal?.aborted) {
+      while (!run.cancelled && !streamOptions.signal?.aborted) {
+        if (run.snapshot.sequenceNumber > lastYieldedSeq) {
+          lastYieldedSeq = run.snapshot.sequenceNumber;
+          yield run.snapshot;
+          continue;
+        }
+        if (run.snapshot.stopped) {
+          break;
+        }
+
         await new Promise<void>((resolve) => {
           const onUpdate = () => {
             cleanup();
@@ -877,6 +1020,7 @@ export function createCloudflareImageService(
       }
 
       run.cancelled = true;
+      run.finishedAt = run.finishedAt ?? Date.now();
       run.fetchAbortController.abort();
 
       const cancelledSnapshot: NormalizedAgentSnapshot = {
@@ -900,16 +1044,17 @@ export function createCloudflareImageService(
       };
 
       run.snapshot = cancelledSnapshot;
+      pruneCaches(run.finishedAt);
       notifyListeners(run);
       return cancelledSnapshot;
     },
 
     async retrieveArtifact(artifactId: string): Promise<NormalizedArtifact> {
-      const artifact = artifacts.get(artifactId);
-      if (!artifact) {
+      const entry = artifacts.get(artifactId);
+      if (!entry) {
         throw new HttpError(404, "ARTIFACT_NOT_FOUND", "Cloudflare image artifact not found.");
       }
-      return artifact;
+      return entry.artifact;
     },
   };
 }

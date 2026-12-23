@@ -3,6 +3,7 @@ import type {
   AnswerSubmissionInput,
   AspectRatioPreference,
   AttachmentRef,
+  AuthSessionResponse,
   CategoryFilter,
   ChatMessage,
   ConversationDetail,
@@ -16,6 +17,35 @@ import type {
 
 const rawApiBase = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
 const API_BASE = rawApiBase || "/api";
+
+const AUTH_TOKEN_STORAGE_KEY = "creativeflow_auth_token";
+let inMemoryAuthToken: string | null = null;
+let unauthorizedHandler: ((reason?: string) => void) | null = null;
+
+export function getAuthToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return inMemoryAuthToken;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+    inMemoryAuthToken = token;
+  } catch {
+    inMemoryAuthToken = token;
+  }
+}
+
+export function setOnUnauthorizedHandler(handler: ((reason?: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 /**
  * Resolves backend-hosted /api asset paths cleanly for both local Vite proxy
@@ -46,25 +76,88 @@ export class ApiClientError extends Error {
   }
 }
 
-async function parseErrorResponse(response: Response): Promise<ApiClientError> {
+async function parseErrorResponse(
+  response: Response,
+  options: { triggerUnauthorizedHandler?: boolean } = {},
+): Promise<ApiClientError> {
+  let code = `HTTP_${response.status}`;
+  let message = `Request failed with status ${response.status}`;
+
   try {
     const data = (await response.json()) as {
       error?: { code?: string; message?: string };
     };
-    const code = data.error?.code ?? `HTTP_${response.status}`;
-    const message = data.error?.message ?? `Request failed with status ${response.status}`;
-    return new ApiClientError(response.status, code, message);
+    code = data.error?.code ?? code;
+    message = data.error?.message ?? message;
   } catch {
-    return new ApiClientError(
-      response.status,
-      `HTTP_${response.status}`,
-      `Request failed with status ${response.status}`,
-    );
+    // Keep default HTTP error status fallback.
+  }
+
+  if (response.status === 401 && options.triggerUnauthorizedHandler !== false) {
+    setAuthToken(null);
+    unauthorizedHandler?.(message);
+  }
+
+  return new ApiClientError(response.status, code, message);
+}
+
+async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = getAuthToken();
+  const headers = new Headers(init.headers);
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+  });
+}
+
+export async function loginEvaluator(
+  username: string,
+  password: string,
+  signal?: AbortSignal,
+): Promise<AuthSessionResponse> {
+  const response = await fetch(`${API_BASE}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response, { triggerUnauthorizedHandler: false });
+  }
+
+  const data = (await response.json()) as AuthSessionResponse;
+  if (data.token) {
+    setAuthToken(data.token);
+  }
+  return data;
+}
+
+export async function logoutEvaluator(): Promise<void> {
+  try {
+    await authorizedFetch("/auth/logout", {
+      method: "POST",
+    });
+  } catch {
+    // Ignore network errors while clearing local session token.
+  } finally {
+    setAuthToken(null);
   }
 }
 
+export async function fetchAuthSession(signal?: AbortSignal): Promise<AuthSessionResponse> {
+  const response = await authorizedFetch("/auth/me", { signal });
+  if (!response.ok) {
+    throw await parseErrorResponse(response, { triggerUnauthorizedHandler: false });
+  }
+  return (await response.json()) as AuthSessionResponse;
+}
+
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
-  const response = await fetch(`${API_BASE}/health`, { signal });
+  const response = await authorizedFetch("/health/status", { signal });
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
@@ -72,7 +165,10 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
 }
 
 export async function fetchAgentAuthStatus(signal?: AbortSignal): Promise<AgentAuthStatus> {
-  const response = await fetch(`${API_BASE}/health/agent`, { signal });
+  const response = await authorizedFetch("/health/agent", { signal });
+  if (response.status === 401) {
+    throw await parseErrorResponse(response);
+  }
   try {
     return (await response.json()) as AgentAuthStatus;
   } catch {
@@ -87,7 +183,10 @@ export async function fetchAgentAuthStatus(signal?: AbortSignal): Promise<AgentA
 }
 
 export async function fetchCloudflareAuthStatus(signal?: AbortSignal): Promise<AgentAuthStatus> {
-  const response = await fetch(`${API_BASE}/health/cloudflare`, { signal });
+  const response = await authorizedFetch("/health/cloudflare", { signal });
+  if (response.status === 401) {
+    throw await parseErrorResponse(response);
+  }
   try {
     return (await response.json()) as AgentAuthStatus;
   } catch {
@@ -102,7 +201,7 @@ export async function fetchCloudflareAuthStatus(signal?: AbortSignal): Promise<A
 }
 
 export async function listConversations(signal?: AbortSignal): Promise<ConversationSummary[]> {
-  const response = await fetch(`${API_BASE}/conversations`, { signal });
+  const response = await authorizedFetch("/conversations", { signal });
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
@@ -119,7 +218,7 @@ export async function createConversation(
   } = {},
   signal?: AbortSignal,
 ): Promise<ConversationDetail> {
-  const response = await fetch(`${API_BASE}/conversations`, {
+  const response = await authorizedFetch("/conversations", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -137,9 +236,12 @@ export async function getConversation(
   options: { sync?: boolean; signal?: AbortSignal } = {},
 ): Promise<ConversationDetail> {
   const suffix = options.sync ? "?sync=true" : "";
-  const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}${suffix}`, {
-    signal: options.signal,
-  });
+  const response = await authorizedFetch(
+    `/conversations/${encodeURIComponent(conversationId)}${suffix}`,
+    {
+      signal: options.signal,
+    },
+  );
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
@@ -151,7 +253,7 @@ export async function updateConversationCategory(
   conversationId: string,
   categoryHint: CategoryFilter,
 ): Promise<ConversationDetail> {
-  const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+  const response = await authorizedFetch(`/conversations/${encodeURIComponent(conversationId)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ categoryHint }),
@@ -164,7 +266,7 @@ export async function updateConversationCategory(
 }
 
 export async function deleteConversation(conversationId: string): Promise<void> {
-  const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+  const response = await authorizedFetch(`/conversations/${encodeURIComponent(conversationId)}`, {
     method: "DELETE",
   });
   if (!response.ok) {
@@ -176,7 +278,7 @@ export async function cancelResponse(responseId: string): Promise<{
   assistantMessageId: string;
   snapshot: NormalizedAgentSnapshot;
 }> {
-  const response = await fetch(`${API_BASE}/responses/${encodeURIComponent(responseId)}/cancel`, {
+  const response = await authorizedFetch(`/responses/${encodeURIComponent(responseId)}/cancel`, {
     method: "POST",
   });
   if (!response.ok) {
@@ -188,17 +290,42 @@ export async function cancelResponse(responseId: string): Promise<{
   };
 }
 
-export function getMediaDownloadUrl(
-  conversationId: string,
-  artifactId: string,
-  fileIndex = 0,
-): string {
-  const params = new URLSearchParams({
-    conversationId,
-    artifactId,
-    fileIndex: String(fileIndex),
+export function isSignedMediaUrlExpiredOrExpiring(
+  rawUrl: string | undefined,
+  bufferSeconds = 15,
+): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl, "http://localhost");
+    const expParam = parsed.searchParams.get("exp");
+    if (!expParam) return false;
+    const expNum = Number(expParam);
+    if (!Number.isFinite(expNum) || expNum <= 0) return true;
+    return expNum <= Math.floor(Date.now() / 1000) + bufferSeconds;
+  } catch {
+    return false;
+  }
+}
+
+export async function refreshMediaUrls(
+  params: {
+    conversationId: string;
+    artifactId?: string;
+    uploadId?: string;
+    fileIndex?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{ previewUrl: string; downloadUrl?: string }> {
+  const response = await authorizedFetch("/media/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+    signal,
   });
-  return `${API_BASE}/media/download?${params.toString()}`;
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+  return (await response.json()) as { previewUrl: string; downloadUrl?: string };
 }
 
 export async function uploadMediaAttachment(
@@ -207,7 +334,7 @@ export async function uploadMediaAttachment(
   signal?: AbortSignal,
 ): Promise<MessageAttachment> {
   const params = new URLSearchParams({ conversationId });
-  const response = await fetch(`${API_BASE}/media/upload?${params.toString()}`, {
+  const response = await authorizedFetch(`/media/upload?${params.toString()}`, {
     method: "POST",
     headers: {
       "Content-Type": file.type || "application/octet-stream",
@@ -342,7 +469,7 @@ export async function sendMessageStream(
   handlers: SseStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`, {
+  const response = await authorizedFetch(`/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -365,7 +492,7 @@ export async function submitAnswerStream(
   handlers: SseStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}/responses/${encodeURIComponent(responseId)}/answer`, {
+  const response = await authorizedFetch(`/responses/${encodeURIComponent(responseId)}/answer`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -383,7 +510,7 @@ export async function reconnectResponseStream(
   handlers: SseStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE}/responses/${encodeURIComponent(responseId)}/stream`, {
+  const response = await authorizedFetch(`/responses/${encodeURIComponent(responseId)}/stream`, {
     method: "GET",
     headers: {
       Accept: "text/event-stream",

@@ -3,6 +3,7 @@ import { HttpError } from "../middleware/errorHandler.js";
 import type {
   AnswerSubmissionInput,
   AspectRatioPreference,
+  ConversationCategoryHint,
   NormalizedActivity,
   NormalizedAgentSnapshot,
   NormalizedArtifact,
@@ -33,10 +34,16 @@ export {
 
 export interface DemoAgentOptions {
   stepDelayMs?: number;
+  maxEntries?: number;
+  ttlMs?: number;
 }
+
+const DEFAULT_DEMO_MAX_ENTRIES = 200;
+const DEFAULT_DEMO_TTL_MS = 60 * 60 * 1000;
 
 export interface DemoAgentService extends FalAgentService {
   resolveArtifactAsset(artifactId: string, fileIndex?: number): DemoAssetMetadata | undefined;
+  resolveArtifactAssetKey(artifactId: string, fileIndex?: number): DemoAssetKey | undefined;
   abortConversationRuns(conversationId: string): void;
 }
 
@@ -44,11 +51,21 @@ interface DemoConversationState {
   id: string;
   title: string;
   turnCount: number;
+  createdAt: number;
   lastAssetKey?: DemoAssetKey;
   lastMediaType?: "image" | "video";
   lastMatchTier?: DemoMatchTier;
   lastPrompt?: string;
+  lastCategoryLabel?: string;
   needsPlanAfterReject?: boolean;
+}
+
+interface DemoArtifactAssetEntry {
+  assetKey: DemoAssetKey;
+  matchTier: DemoMatchTier;
+  categoryLabel: string;
+  conversationId: string;
+  storedAt: number;
 }
 
 interface DemoRunState {
@@ -57,6 +74,7 @@ interface DemoRunState {
   falConversationId: string;
   prompt: string;
   aspectRatio?: AspectRatioPreference;
+  categoryHint?: ConversationCategoryHint;
   attachmentLabels: string[];
   askWhenAmbiguous: boolean;
   reviewBeforeGenerating: boolean;
@@ -67,13 +85,23 @@ interface DemoRunState {
   approvalRequestId: string;
   snapshot: NormalizedAgentSnapshot;
   cancelled: boolean;
+  finishedAt?: number;
   activeTimer: ReturnType<typeof setTimeout> | null;
   pendingWaitResolve: (() => void) | null;
   progressionTask: Promise<void> | null;
   listeners: Set<() => void>;
 }
 
-function formatProducedByLabel(asset: DemoAssetMetadata, matchTier: DemoMatchTier): string {
+function formatProducedByLabel(
+  asset: DemoAssetMetadata,
+  matchTier: DemoMatchTier,
+  categoryLabel?: string,
+): string {
+  if (asset.isNeutralPlaceholder || asset.key === "neutral-placeholder") {
+    return categoryLabel
+      ? `Neutral Demo Placeholder · ${categoryLabel}`
+      : "Neutral Demo Placeholder";
+  }
   if (matchTier === "strong") {
     return asset.producedByLabel;
   }
@@ -81,35 +109,39 @@ function formatProducedByLabel(asset: DemoAssetMetadata, matchTier: DemoMatchTie
     const shortTitle = asset.producedByLabel.replace(/^Demo Sample · /, "");
     return `Demo Sample (Closest Thematic Match) · ${shortTitle}`;
   }
-  return asset.mediaType === "video"
-    ? "Generic Demo Sample (No prompt match) · Motion Video Placeholder"
-    : "Generic Demo Sample (No prompt match) · Studio Image Placeholder";
+  if (asset.mediaType === "video") {
+    return categoryLabel
+      ? `Generic Demo Sample (No prompt match) · ${categoryLabel} (Motion Video Placeholder)`
+      : "Generic Demo Sample (No prompt match) · Motion Video Placeholder";
+  }
+  return categoryLabel
+    ? `Neutral Demo Placeholder · ${categoryLabel}`
+    : "Neutral Demo Placeholder";
 }
 
 function buildClarificationRequest(
   requestId: string,
   matchResult: DemoPromptMatchResult,
 ): NormalizedInputRequest {
-  const { asset, isGenericFallback } = matchResult;
+  const { asset, isGenericFallback, categoryLabel } = matchResult;
 
   if (isGenericFallback) {
     return {
       id: requestId,
       kind: "clarification",
       status: "pending",
-      prompt:
-        "No locally bundled Demo Sample directly depicts that prompt, so Demo Mode will use a generic placeholder sample. Which format & creative mood should the simulated plan emphasize?",
+      prompt: `No locally bundled Demo Sample matches "${categoryLabel}", so Demo Mode will use a neutral placeholder instead of an unrelated image. Which format & creative direction should the simulated plan emphasize?`,
       questions: [
         {
           id: "q_generic_direction",
-          text: "Which generic Demo Sample format would you like to preview?",
+          text: "Which neutral Demo Mode placeholder format would you like to preview?",
           multiple: false,
           allowText: true,
           options: [
             {
               id: "opt_generic_still",
-              label: "Generic still image placeholder",
-              description: "Preview and download a generic studio JPEG sample (not matched to prompt)",
+              label: "Neutral still image placeholder",
+              description: "Preview and download a neutral SVG placeholder (no matching bundled sample)",
             },
             {
               id: "opt_generic_motion",
@@ -209,27 +241,56 @@ function buildClarificationRequest(
     };
   }
 
+  if (asset.key === "studio-mug" || asset.key === "studio-mug-warm") {
+    return {
+      id: requestId,
+      kind: "clarification",
+      status: "pending",
+      prompt: "Help narrow down the lighting and styling before we finalize the Demo Mode plan:",
+      questions: [
+        {
+          id: "q_studio_lighting",
+          text: "Which lighting direction do you prefer?",
+          multiple: false,
+          allowText: true,
+          options: [
+            {
+              id: "opt_morning_minimal",
+              label: "Soft morning window light",
+              description: "Clean travertine surface with gentle diagonal shadows",
+            },
+            {
+              id: "opt_golden_warm",
+              label: "Warm golden-hour rim light",
+              description: "Rich sunset amber tones with subtle steam atmosphere",
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   return {
     id: requestId,
     kind: "clarification",
     status: "pending",
-    prompt: "Help narrow down the lighting and styling before we finalize the Demo Mode plan:",
+    prompt: `Clarify the creative direction for "${matchResult.categoryLabel}" before building the Demo Mode plan:`,
     questions: [
       {
-        id: "q_studio_lighting",
-        text: "Which lighting direction do you prefer?",
+        id: "q_general_direction",
+        text: "Which visual mood should the simulated plan emphasize?",
         multiple: false,
         allowText: true,
         options: [
           {
-            id: "opt_morning_minimal",
-            label: "Soft morning window light",
-            description: "Clean travertine surface with gentle diagonal shadows",
+            id: "opt_clean_balanced",
+            label: "Balanced natural framing",
+            description: "Clean lighting and composition aligned with your prompt",
           },
           {
-            id: "opt_golden_warm",
-            label: "Warm golden-hour rim light",
-            description: "Rich sunset amber tones with subtle steam atmosphere",
+            id: "opt_dramatic_contrast",
+            label: "High-contrast cinematic lighting",
+            description: "Richer shadows and stylized focal emphasis",
           },
         ],
       },
@@ -263,22 +324,27 @@ function formatClarifiedSelectionText(
 }
 
 function buildPlanSummary(run: DemoRunState): string {
-  const { asset, matchTier, isGenericFallback, interpretation, reason } = run.matchResult;
+  const { asset, matchTier, isGenericFallback, interpretation, categoryLabel, reason } =
+    run.matchResult;
   const ratio = run.aspectRatio ?? asset.aspectRatioHint;
   const mediaDesc =
     asset.mediaType === "video"
       ? "Sample Motion Sequence (4s MP4 preview)"
-      : "Sample Still Frame (studio JPEG preview)";
+      : asset.isNeutralPlaceholder
+        ? "Neutral Image Placeholder (SVG preview — no matching bundled sample)"
+        : "Sample Still Frame (studio JPEG preview)";
   const directionNotes =
     run.clarifiedNotes.length > 0
       ? `Selected direction: ${run.clarifiedNotes.join("; ")}`
       : "Direction inferred from prompt";
 
   const outputLine = isGenericFallback
-    ? `Output: Generic Demo Sample fallback (${formatProducedByLabel(asset, matchTier)} — ${reason}; not newly generated)`
+    ? asset.isNeutralPlaceholder
+      ? `Output: Neutral Demo Placeholder (${formatProducedByLabel(asset, matchTier, categoryLabel)} — ${reason}; not newly generated)`
+      : `Output: Generic Demo Sample fallback (${formatProducedByLabel(asset, matchTier, categoryLabel)} — ${reason}; not newly generated)`
     : matchTier === "partial"
-      ? `Output: Closest locally bundled ${asset.producedByLabel} (${reason}; thematic demo preview, not newly generated)`
-      : `Output: Locally bundled ${asset.producedByLabel} (${reason})`;
+      ? `Output: Closest locally bundled ${asset.producedByLabel} (Category: ${categoryLabel} — ${reason}; thematic demo preview, not newly generated)`
+      : `Output: Locally bundled ${asset.producedByLabel} (Category: ${categoryLabel} — ${reason})`;
 
   const attachmentLine =
     run.attachmentLabels.length > 0
@@ -289,6 +355,7 @@ function buildPlanSummary(run: DemoRunState): string {
     `Mode: Explicit Demo Mode (simulated studio workflow — no fal.ai model inference)`,
     `Brief: "${run.prompt}"`,
     ...(attachmentLine ? [attachmentLine] : []),
+    `Category: ${categoryLabel}`,
     `Interpreted request: ${interpretation.summary}`,
     directionNotes,
     `Target format: ${mediaDesc} · Aspect ratio ${ratio}`,
@@ -329,9 +396,91 @@ function markPendingInputs(
  */
 export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgentService {
   const stepDelayMs = options.stepDelayMs ?? 320;
+  const maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_DEMO_MAX_ENTRIES);
+  const ttlMs = Math.max(1, options.ttlMs ?? DEFAULT_DEMO_TTL_MS);
   const conversations = new Map<string, DemoConversationState>();
   const runs = new Map<string, DemoRunState>();
-  const artifactAssetMap = new Map<string, { assetKey: DemoAssetKey; matchTier: DemoMatchTier }>();
+  const artifactAssetMap = new Map<string, DemoArtifactAssetEntry>();
+
+  function isTerminalRun(run: DemoRunState): boolean {
+    return run.cancelled || run.snapshot.terminal;
+  }
+
+  function pruneCaches(now = Date.now()): void {
+    // 1. Evict terminal/cancelled runs past TTL or exceeding maxEntries; never evict active or waiting_for_input runs.
+    for (const [responseId, run] of runs.entries()) {
+      if (!isTerminalRun(run)) continue;
+      const finishedAt = run.finishedAt ?? now;
+      if (now - finishedAt >= ttlMs) {
+        runs.delete(responseId);
+      }
+    }
+    while (runs.size > maxEntries) {
+      let oldestId: string | undefined;
+      let oldestFinishedAt = Number.POSITIVE_INFINITY;
+      for (const [responseId, run] of runs.entries()) {
+        if (!isTerminalRun(run)) continue;
+        const finishedAt = run.finishedAt ?? now;
+        if (finishedAt < oldestFinishedAt) {
+          oldestFinishedAt = finishedAt;
+          oldestId = responseId;
+        }
+      }
+      if (!oldestId) break;
+      runs.delete(oldestId);
+    }
+
+    const activeDemoConvIds = new Set<string>();
+    const protectedArtifactIds = new Set<string>();
+    for (const run of runs.values()) {
+      if (isTerminalRun(run)) continue;
+      activeDemoConvIds.add(run.falConversationId);
+      for (const id of run.snapshot.finalArtifactIds) protectedArtifactIds.add(id);
+      for (const art of run.snapshot.artifacts) protectedArtifactIds.add(art.id);
+    }
+
+    // 2. Evict unreferenced conversations past TTL or exceeding maxEntries.
+    for (const [convId, conv] of conversations.entries()) {
+      if (activeDemoConvIds.has(convId)) continue;
+      if (now - conv.createdAt >= ttlMs) {
+        conversations.delete(convId);
+      }
+    }
+    while (conversations.size > maxEntries) {
+      let oldestConvId: string | undefined;
+      let oldestCreatedAt = Number.POSITIVE_INFINITY;
+      for (const [convId, conv] of conversations.entries()) {
+        if (activeDemoConvIds.has(convId)) continue;
+        if (conv.createdAt < oldestCreatedAt) {
+          oldestCreatedAt = conv.createdAt;
+          oldestConvId = convId;
+        }
+      }
+      if (!oldestConvId) break;
+      conversations.delete(oldestConvId);
+    }
+
+    // 3. Evict unreferenced artifactAssetMap entries past TTL or exceeding maxEntries.
+    for (const [artifactId, entry] of artifactAssetMap.entries()) {
+      if (protectedArtifactIds.has(artifactId)) continue;
+      if (now - entry.storedAt >= ttlMs) {
+        artifactAssetMap.delete(artifactId);
+      }
+    }
+    while (artifactAssetMap.size > maxEntries) {
+      let oldestArtifactId: string | undefined;
+      let oldestStoredAt = Number.POSITIVE_INFINITY;
+      for (const [artifactId, entry] of artifactAssetMap.entries()) {
+        if (protectedArtifactIds.has(artifactId)) continue;
+        if (entry.storedAt < oldestStoredAt) {
+          oldestStoredAt = entry.storedAt;
+          oldestArtifactId = artifactId;
+        }
+      }
+      if (!oldestArtifactId) break;
+      artifactAssetMap.delete(oldestArtifactId);
+    }
+  }
 
   function notifyListeners(run: DemoRunState): void {
     for (const listener of run.listeners) {
@@ -375,20 +524,34 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
       sequenceNumber: run.snapshot.sequenceNumber + 1,
       isDemo: true,
     };
+    if (run.snapshot.terminal && run.finishedAt === undefined) {
+      run.finishedAt = Date.now();
+      pruneCaches(run.finishedAt);
+    }
     notifyListeners(run);
   }
 
   function buildDemoArtifact(run: DemoRunState): NormalizedArtifact {
-    const { asset, matchTier } = run.matchResult;
+    const { asset, matchTier, categoryLabel } = run.matchResult;
     const artifactId = `demo_art_${randomUUID()}`;
-    artifactAssetMap.set(artifactId, { assetKey: asset.key, matchTier });
+    const now = Date.now();
+    artifactAssetMap.set(artifactId, {
+      assetKey: asset.key,
+      matchTier,
+      categoryLabel,
+      conversationId: run.conversationId,
+      storedAt: now,
+    });
+    pruneCaches(now);
 
     return {
       id: artifactId,
       kind: "media",
       mediaType: asset.mediaType,
-      producedBy: formatProducedByLabel(asset, matchTier),
+      producedBy: formatProducedByLabel(asset, matchTier, categoryLabel),
       isDemoSample: true,
+      ...(asset.isNeutralPlaceholder ? { isDemoPlaceholder: true } : {}),
+      demoCategory: categoryLabel,
       files: [
         {
           role: "primary",
@@ -401,7 +564,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
   }
 
   function buildCompletionOutputText(run: DemoRunState): string {
-    const { asset, matchTier, isGenericFallback, reason } = run.matchResult;
+    const { asset, matchTier, isGenericFallback, categoryLabel, reason } = run.matchResult;
     const mediaWord = asset.mediaType === "video" ? "video" : "image";
     const turnPrefix =
       run.turnNumber > 1
@@ -413,14 +576,17 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         : "";
 
     if (isGenericFallback) {
-      return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai).${attachmentNotice}`;
+      if (asset.isNeutralPlaceholder) {
+        return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a neutral Demo Mode placeholder instead of an unrelated sample (not newly generated via fal.ai).${attachmentNotice}`;
+      }
+      return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai).${attachmentNotice}`;
     }
 
     if (matchTier === "partial") {
-      return `${turnPrefix}: Workflow completed for "${run.prompt}". Shown below is the closest matching locally bundled Demo Sample ${mediaWord} based on ${reason} (not newly generated via fal.ai).${attachmentNotice}`;
+      return `${turnPrefix}: Workflow completed for "${run.prompt}" (${categoryLabel}). Shown below is the closest matching locally bundled Demo Sample ${mediaWord} based on ${reason} (not newly generated via fal.ai).${attachmentNotice}`;
     }
 
-    return `${turnPrefix}: Workflow completed for "${run.prompt}". Shown below is a locally bundled Demo Sample ${mediaWord} (not generated via fal.ai).${attachmentNotice}`;
+    return `${turnPrefix}: Workflow completed for "${run.prompt}" (${categoryLabel}). Shown below is a locally bundled Demo Sample ${mediaWord} (not generated via fal.ai).${attachmentNotice}`;
   }
 
   async function runGenerationSimulation(run: DemoRunState): Promise<void> {
@@ -470,7 +636,9 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         phase: "running",
         outputText: isVideo
           ? "Demo Mode: Loading locally bundled H.264 sample video preview..."
-          : "Demo Mode: Selecting locally bundled studio sample image...",
+          : asset.isNeutralPlaceholder
+            ? "Demo Mode: Preparing neutral placeholder preview (no matching bundled sample)..."
+            : "Demo Mode: Selecting locally bundled studio sample image...",
         ops: [
           {
             id: opId,
@@ -521,6 +689,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
           convState.lastMediaType = asset.mediaType;
           convState.lastMatchTier = matchTier;
           convState.lastPrompt = run.prompt;
+          convState.lastCategoryLabel = run.matchResult.categoryLabel;
           convState.needsPlanAfterReject = false;
         }
         updateSnapshot(run, {
@@ -587,12 +756,24 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
       return getDemoAssetByKey(mapped.assetKey);
     },
 
+    resolveArtifactAssetKey(artifactId: string, fileIndex = 0): DemoAssetKey | undefined {
+      if (fileIndex !== 0) return undefined;
+      return artifactAssetMap.get(artifactId)?.assetKey;
+    },
+
     abortConversationRuns(conversationId: string): void {
-      for (const run of runs.values()) {
+      for (const [responseId, run] of runs.entries()) {
         if (run.conversationId !== conversationId) continue;
         run.cancelled = true;
+        run.finishedAt = run.finishedAt ?? Date.now();
         clearRunTimer(run);
         notifyListeners(run);
+        runs.delete(responseId);
+      }
+      for (const [artifactId, entry] of artifactAssetMap.entries()) {
+        if (entry.conversationId === conversationId) {
+          artifactAssetMap.delete(artifactId);
+        }
       }
     },
 
@@ -606,11 +787,14 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
 
     async createConversation(title?: string): Promise<string> {
       const id = `demo_conv_${randomUUID()}`;
+      const now = Date.now();
       conversations.set(id, {
         id,
         title: title?.slice(0, 80) || "Demo Creative Session",
         turnCount: 0,
+        createdAt: now,
       });
+      pruneCaches(now);
       return id;
     },
 
@@ -625,22 +809,34 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
     async createResponse(params: CreateTurnParams): Promise<NormalizedAgentSnapshot> {
       let convState = conversations.get(params.falConversationId);
       if (!convState) {
+        const now = Date.now();
         convState = {
           id: params.falConversationId,
           title: "Demo Creative Session",
           turnCount: 0,
+          createdAt: now,
         };
         conversations.set(params.falConversationId, convState);
+        pruneCaches(now);
       }
 
       convState.turnCount += 1;
       const turnNumber = convState.turnCount;
       const responseId = `demo_resp_${randomUUID()}`;
+      const attachmentAssetKeys = (params.attachments ?? [])
+        .filter((att) => att.kind === "artifact" && att.artifactId)
+        .map((att) => artifactAssetMap.get(att.artifactId!)?.assetKey)
+        .filter((key): key is DemoAssetKey => Boolean(key));
+
       const matchResult = matchDemoAsset(params.prompt, {
         lastAssetKey: convState.lastAssetKey,
         lastMediaType: convState.lastMediaType,
         lastMatchTier: convState.lastMatchTier,
         lastPrompt: convState.lastPrompt,
+        lastCategoryLabel: convState.lastCategoryLabel,
+        categoryHint: params.categoryHint,
+        attachmentAssetKeys,
+        hasAttachments: Boolean(params.attachments && params.attachments.length > 0),
       });
       const clarificationRequestId = `demo_clarify_${randomUUID()}`;
       const approvalRequestId = `demo_approve_${randomUUID()}`;
@@ -680,6 +876,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         falConversationId: params.falConversationId,
         prompt: params.prompt,
         aspectRatio: params.aspectRatio,
+        categoryHint: params.categoryHint,
         attachmentLabels: (params.attachments ?? []).map((att) => att.label),
         askWhenAmbiguous: params.askWhenAmbiguous ?? true,
         reviewBeforeGenerating: params.reviewBeforeGenerating ?? false,
@@ -695,6 +892,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         progressionTask: null,
         listeners: new Set(),
       };
+      pruneCaches();
       runs.set(responseId, run);
 
       const shouldAskClarification =
@@ -775,7 +973,16 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
       let lastYieldedSeq = run.snapshot.sequenceNumber;
       yield run.snapshot;
 
-      while (!run.snapshot.stopped && !run.cancelled && !streamOptions.signal?.aborted) {
+      while (!run.cancelled && !streamOptions.signal?.aborted) {
+        if (run.snapshot.sequenceNumber > lastYieldedSeq) {
+          lastYieldedSeq = run.snapshot.sequenceNumber;
+          yield run.snapshot;
+          continue;
+        }
+        if (run.snapshot.stopped) {
+          break;
+        }
+
         await new Promise<void>((resolve) => {
           const onUpdate = () => {
             cleanup();
@@ -855,16 +1062,26 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
           .join(" ");
 
         if (freeText.length > 0) {
-          const textMatch = matchDemoAsset(freeText);
-          run.matchResult =
-            textMatch.interpretation.specificDomains.length > 0
-              ? textMatch
-              : matchDemoAsset(freeText, {
-                  lastAssetKey: run.matchResult.asset.key,
-                  lastMediaType: run.matchResult.asset.mediaType,
-                  lastMatchTier: run.matchResult.matchTier,
-                  lastPrompt: run.prompt,
-                });
+          const textMatch = matchDemoAsset(freeText, { categoryHint: run.categoryHint });
+          if (textMatch.interpretation.specificDomains.length > 0) {
+            run.matchResult = textMatch;
+          } else {
+            const combinedMatch = matchDemoAsset(`${run.prompt}. ${freeText}`, {
+              categoryHint: run.categoryHint,
+            });
+            run.matchResult =
+              combinedMatch.interpretation.specificDomains.length > 0 ||
+              !combinedMatch.isGenericFallback
+                ? combinedMatch
+                : matchDemoAsset(freeText, {
+                    lastAssetKey: run.matchResult.asset.key,
+                    lastMediaType: run.matchResult.asset.mediaType,
+                    lastMatchTier: run.matchResult.matchTier,
+                    lastPrompt: run.prompt,
+                    lastCategoryLabel: run.matchResult.categoryLabel,
+                    categoryHint: run.categoryHint,
+                  });
+          }
         } else if (
           selectedOptionIds.has("opt_golden_warm") &&
           run.matchResult.asset.key === "studio-mug"
@@ -874,6 +1091,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
             run.matchResult = {
               ...run.matchResult,
               asset: warmAsset,
+              categoryLabel: warmAsset.categoryLabel,
               reason: "clarified golden-hour lighting preference",
             };
           }
@@ -886,6 +1104,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
             run.matchResult = {
               ...run.matchResult,
               asset: coolAsset,
+              categoryLabel: coolAsset.categoryLabel,
               reason: "clarified soft morning daylight preference",
             };
           }
@@ -903,14 +1122,14 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
             };
           }
         } else if (selectedOptionIds.has("opt_generic_still")) {
-          const stillPlaceholder = getDemoAssetByKey("studio-mug");
+          const stillPlaceholder = getDemoAssetByKey("neutral-placeholder");
           if (stillPlaceholder) {
             run.matchResult = {
               ...run.matchResult,
               asset: stillPlaceholder,
               matchTier: "generic_fallback",
               isGenericFallback: true,
-              reason: `${run.matchResult.reason}; user selected still image placeholder`,
+              reason: `${run.matchResult.reason}; user selected neutral still image placeholder`,
             };
           }
         }
@@ -980,6 +1199,8 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
           terminal: true,
         };
         run.snapshot = rejectedSnapshot;
+        run.finishedAt = run.finishedAt ?? Date.now();
+        pruneCaches(run.finishedAt);
         notifyListeners(run);
         return rejectedSnapshot;
       }
@@ -1012,6 +1233,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         throw new HttpError(404, "RESPONSE_NOT_FOUND", "Demo response not found.");
       }
       run.cancelled = true;
+      run.finishedAt = run.finishedAt ?? Date.now();
       clearRunTimer(run);
 
       const cancelledSnapshot: NormalizedAgentSnapshot = {
@@ -1036,6 +1258,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         terminal: true,
       };
       run.snapshot = cancelledSnapshot;
+      pruneCaches(run.finishedAt);
       notifyListeners(run);
       return cancelledSnapshot;
     },
@@ -1050,8 +1273,10 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         id: artifactId,
         kind: "media",
         mediaType: asset.mediaType,
-        producedBy: formatProducedByLabel(asset, mapped.matchTier),
+        producedBy: formatProducedByLabel(asset, mapped.matchTier, mapped.categoryLabel),
         isDemoSample: true,
+        ...(asset.isNeutralPlaceholder ? { isDemoPlaceholder: true } : {}),
+        demoCategory: mapped.categoryLabel,
         files: [
           {
             role: "primary",

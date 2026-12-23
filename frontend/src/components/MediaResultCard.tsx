@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import {
   AlertTriangle,
   Download,
@@ -10,7 +10,11 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { getMediaDownloadUrl, resolveMediaUrl } from "../services/api";
+import {
+  isSignedMediaUrlExpiredOrExpiring,
+  refreshMediaUrls,
+  resolveMediaUrl,
+} from "../services/api";
 import type { NormalizedArtifact, NormalizedArtifactFile } from "../types/chat";
 
 interface MediaResultCardProps {
@@ -29,6 +33,20 @@ function isVideoAsset(artifact: NormalizedArtifact, file: NormalizedArtifactFile
   return artifact.mediaType === "video" || file.mimeType.startsWith("video/");
 }
 
+function isSafeExternalOrRelativeUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
 export function MediaResultCard({
   conversationId,
   artifact,
@@ -38,7 +56,110 @@ export function MediaResultCard({
 }: MediaResultCardProps) {
   const [mediaLoadError, setMediaLoadError] = useState<Record<number, boolean>>({});
   const [reloadVersion, setReloadVersion] = useState<Record<number, number>>({});
+  const [autoRefreshed, setAutoRefreshed] = useState<Record<number, boolean>>({});
+  const [refreshedUrls, setRefreshedUrls] = useState<
+    Record<number, { previewUrl?: string; downloadUrl?: string }>
+  >({});
+  const [refreshError, setRefreshError] = useState<Record<number, string | null>>({});
+  const [isRefreshingDownload, setIsRefreshingDownload] = useState<Record<number, boolean>>({});
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  const requestFreshMediaUrls = async (index: number) => {
+    setRefreshError((prev) => ({ ...prev, [index]: null }));
+    const refreshed = await refreshMediaUrls({
+      conversationId,
+      artifactId: artifact.id,
+      fileIndex: index,
+    });
+    setRefreshedUrls((prev) => ({
+      ...prev,
+      [index]: {
+        previewUrl: refreshed.previewUrl,
+        ...(refreshed.downloadUrl ? { downloadUrl: refreshed.downloadUrl } : {}),
+      },
+    }));
+    return refreshed;
+  };
+
+  const handleMediaError = async (index: number, currentUrl: string) => {
+    const isSignedBackendUrl =
+      currentUrl.includes("/api/") &&
+      (currentUrl.includes("sig=") || isSignedMediaUrlExpiredOrExpiring(currentUrl));
+    if (!autoRefreshed[index] && isSignedBackendUrl) {
+      setAutoRefreshed((prev) => ({ ...prev, [index]: true }));
+      try {
+        await requestFreshMediaUrls(index);
+        setMediaLoadError((prev) => ({ ...prev, [index]: false }));
+        return;
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Failed to refresh expired media URL.";
+        setRefreshError((prev) => ({ ...prev, [index]: message }));
+      }
+    }
+    setMediaLoadError((prev) => ({ ...prev, [index]: true }));
+  };
+
+  const handleReloadMedia = async (index: number, currentUrl: string) => {
+    setRefreshError((prev) => ({ ...prev, [index]: null }));
+    if (currentUrl.includes("/api/")) {
+      try {
+        await requestFreshMediaUrls(index);
+        setMediaLoadError((prev) => ({ ...prev, [index]: false }));
+        return;
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Failed to refresh expired media URL.";
+        setRefreshError((prev) => ({ ...prev, [index]: message }));
+        return;
+      }
+    }
+    setMediaLoadError((prev) => ({ ...prev, [index]: false }));
+    setReloadVersion((prev) => ({
+      ...prev,
+      [index]: (prev[index] ?? 0) + 1,
+    }));
+  };
+
+  const triggerFreshDownload = (resolvedFreshDownloadUrl: string) => {
+    const link = document.createElement("a");
+    link.href = resolvedFreshDownloadUrl;
+    link.setAttribute("download", "");
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const handleDownloadAction = async (
+    index: number,
+    rawCurrentDownloadUrl?: string,
+    event?: MouseEvent<HTMLAnchorElement>,
+  ) => {
+    const needsRefresh =
+      !rawCurrentDownloadUrl || isSignedMediaUrlExpiredOrExpiring(rawCurrentDownloadUrl);
+    if (!needsRefresh) {
+      return;
+    }
+
+    event?.preventDefault();
+    setIsRefreshingDownload((prev) => ({ ...prev, [index]: true }));
+    setRefreshError((prev) => ({ ...prev, [index]: null }));
+    try {
+      const refreshed = await requestFreshMediaUrls(index);
+      if (!refreshed.downloadUrl) {
+        throw new Error("Signed download URL is unavailable for this asset.");
+      }
+      triggerFreshDownload(resolveMediaUrl(refreshed.downloadUrl));
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Download link expired and could not be refreshed.";
+      setRefreshError((prev) => ({ ...prev, [index]: message }));
+    } finally {
+      setIsRefreshingDownload((prev) => ({ ...prev, [index]: false }));
+    }
+  };
 
   useEffect(() => {
     if (!previewUrl) return;
@@ -62,12 +183,20 @@ export function MediaResultCard({
           const isImage = isImageAsset(artifact, file);
           const isVideo = isVideoAsset(artifact, file);
           const isDemoSample = Boolean(artifact.isDemoSample);
+          const isDemoPlaceholder = Boolean(
+            artifact.isDemoPlaceholder || file.url.endsWith("/neutral-placeholder"),
+          );
           const hasError = Boolean(mediaLoadError[index]);
-          const downloadUrl = getMediaDownloadUrl(conversationId, artifact.id, index);
-          const resolvedUrl = resolveMediaUrl(file.url);
+          const effectiveRawPreviewUrl = refreshedUrls[index]?.previewUrl ?? file.url;
+          const effectiveRawDownloadUrl = refreshedUrls[index]?.downloadUrl ?? file.downloadUrl;
+          const downloadUrl = effectiveRawDownloadUrl
+            ? resolveMediaUrl(effectiveRawDownloadUrl)
+            : undefined;
+          const resolvedUrl = resolveMediaUrl(effectiveRawPreviewUrl);
           const mediaSrc = reloadVersion[index]
             ? `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}retry=${reloadVersion[index]}`
             : resolvedUrl;
+          const activeRefreshError = refreshError[index];
 
           return (
             <div
@@ -75,7 +204,11 @@ export function MediaResultCard({
               className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950/90 shadow-lg"
             >
               <div className="relative flex min-h-[180px] items-center justify-center bg-zinc-900/70">
-                {isDemoSample && !hasError ? (
+                {isDemoPlaceholder && !hasError ? (
+                  <span className="pointer-events-none absolute left-3 top-3 z-10 rounded-full border border-zinc-500/50 bg-zinc-950/90 px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-zinc-200 shadow-sm backdrop-blur-xs">
+                    Neutral Placeholder
+                  </span>
+                ) : isDemoSample && !hasError ? (
                   <span className="pointer-events-none absolute left-3 top-3 z-10 rounded-full border border-indigo-400/40 bg-zinc-950/85 px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-indigo-200 shadow-sm backdrop-blur-xs">
                     Demo Sample
                   </span>
@@ -83,19 +216,13 @@ export function MediaResultCard({
                 {hasError ? (
                   <div className="flex flex-col items-center justify-center gap-2 p-6 text-center">
                     <AlertTriangle className="h-6 w-6 text-amber-400" />
-                    <p className="text-xs font-medium text-zinc-200">
-                      Unable to load generated media preview
+                    <p role="alert" className="text-xs font-medium text-zinc-200">
+                      {activeRefreshError || "Unable to load generated media preview"}
                     </p>
                     <div className="mt-1 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setMediaLoadError((prev) => ({ ...prev, [index]: false }));
-                          setReloadVersion((prev) => ({
-                            ...prev,
-                            [index]: (prev[index] ?? 0) + 1,
-                          }));
-                        }}
+                        onClick={() => void handleReloadMedia(index, effectiveRawPreviewUrl)}
                         className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
                       >
                         <RefreshCw className="h-3 w-3" />
@@ -118,7 +245,7 @@ export function MediaResultCard({
                       src={mediaSrc}
                       alt={artifact.producedBy || "Generated creative image"}
                       loading="lazy"
-                      onError={() => setMediaLoadError((prev) => ({ ...prev, [index]: true }))}
+                      onError={() => void handleMediaError(index, effectiveRawPreviewUrl)}
                       className="max-h-[480px] w-auto max-w-full object-contain"
                     />
                     <button
@@ -136,21 +263,25 @@ export function MediaResultCard({
                     controls
                     playsInline
                     preload="metadata"
-                    onError={() => setMediaLoadError((prev) => ({ ...prev, [index]: true }))}
+                    onError={() => void handleMediaError(index, effectiveRawPreviewUrl)}
                     className="max-h-[480px] w-full bg-black object-contain"
                   />
                 ) : (
                   <div className="flex flex-col items-center gap-2 p-6 text-xs text-zinc-300">
                     <p className="font-medium">Generated artifact ({file.mimeType})</p>
-                    <a
-                      href={resolvedUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-violet-300 hover:underline"
-                    >
-                      Open asset
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                    {isSafeExternalOrRelativeUrl(resolvedUrl) ? (
+                      <a
+                        href={resolvedUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-violet-300 hover:underline"
+                      >
+                        Open asset
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    ) : (
+                      <span className="text-zinc-500">Asset link unavailable (unsafe URL scheme)</span>
+                    )}
                   </div>
                 )}
               </div>
@@ -165,9 +296,18 @@ export function MediaResultCard({
                   <span className="truncate font-medium text-zinc-300">
                     {artifact.producedBy || (isVideo ? "Generated video" : "Generated image")}
                   </span>
-                  {isDemoSample ? (
+                  {isDemoPlaceholder ? (
+                    <span className="rounded border border-zinc-600/60 bg-zinc-800/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
+                      Neutral Placeholder
+                    </span>
+                  ) : isDemoSample ? (
                     <span className="rounded border border-indigo-400/35 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
                       Demo Sample
+                    </span>
+                  ) : null}
+                  {artifact.demoCategory ? (
+                    <span className="rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                      {artifact.demoCategory}
                     </span>
                   ) : null}
                   {file.role && file.role !== "primary" ? (
@@ -196,16 +336,37 @@ export function MediaResultCard({
                     </button>
                   ) : null}
 
-                  <a
-                    href={downloadUrl}
-                    download
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/40 hover:bg-zinc-800 hover:text-white"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Download
-                  </a>
+                  {downloadUrl ? (
+                    <a
+                      href={downloadUrl}
+                      download
+                      onClick={(e) => void handleDownloadAction(index, effectiveRawDownloadUrl, e)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/40 hover:bg-zinc-800 hover:text-white"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {isRefreshingDownload[index] ? "Refreshing..." : "Download"}
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(isRefreshingDownload[index])}
+                      onClick={() => void handleDownloadAction(index, undefined)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/40 hover:bg-zinc-800 hover:text-white disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {isRefreshingDownload[index] ? "Refreshing..." : "Download"}
+                    </button>
+                  )}
                 </div>
               </div>
+              {activeRefreshError && !hasError ? (
+                <div
+                  role="alert"
+                  className="border-t border-rose-500/25 bg-rose-500/10 px-3.5 py-2 text-[11px] text-rose-200"
+                >
+                  {activeRefreshError}
+                </div>
+              ) : null}
             </div>
           );
         })}

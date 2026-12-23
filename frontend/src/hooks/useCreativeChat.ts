@@ -5,12 +5,18 @@ import {
   createConversation,
   deleteConversation,
   fetchAgentAuthStatus,
+  fetchAuthSession,
   fetchCloudflareAuthStatus,
   fetchHealth,
+  getAuthToken,
   getConversation,
   listConversations,
+  loginEvaluator,
+  logoutEvaluator,
   reconnectResponseStream,
   sendMessageStream,
+  setAuthToken,
+  setOnUnauthorizedHandler,
   submitAnswerStream,
   updateConversationCategory,
   uploadMediaAttachment,
@@ -26,10 +32,12 @@ import type {
   AgentAuthStatus,
   AnswerSubmissionInput,
   AspectRatioPreference,
+  AuthSessionUsage,
   CategoryFilter,
   ChatMessage,
   ConversationDetail,
   ConversationSummary,
+  EvaluatorUser,
   ExecutionMode,
   HealthStatus,
   LiveProvider,
@@ -39,7 +47,30 @@ import type {
   StudioSettings,
 } from "../types/chat";
 
+export type AuthStatus = "checking" | "authenticated" | "unauthenticated";
+
 const ACTIVE_CONVERSATION_STORAGE_KEY = "creativeflow_active_conversation_id";
+const DEFAULT_MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
+const DEFAULT_MAX_VIDEO_UPLOAD_BYTES = 5 * 1024 * 1024;
+const VIDEO_FILENAME_EXTENSION_PATTERN = /\.(mp4|webm|mov|qt)$/i;
+
+function isVideoFileCandidate(file: File): boolean {
+  const normalizedType = file.type.trim().toLowerCase();
+  if (normalizedType.startsWith("video/")) {
+    return true;
+  }
+  return VIDEO_FILENAME_EXTENSION_PATTERN.test(file.name);
+}
+
+function formatUploadLimitLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
+    return `${bytes / (1024 * 1024)} MiB`;
+  }
+  if (bytes >= 1024 && bytes % 1024 === 0) {
+    return `${bytes / 1024} KiB`;
+  }
+  return `${bytes} bytes`;
+}
 
 function saveActiveConversationId(id: string | null): void {
   try {
@@ -74,7 +105,36 @@ function createClientId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function buildFailedSnapshotOnError(
+  snapshot: NormalizedAgentSnapshot | undefined,
+): NormalizedAgentSnapshot | undefined {
+  if (!snapshot) return undefined;
+  return {
+    ...snapshot,
+    status: "failed",
+    phase: "finished",
+    stopped: true,
+    terminal: true,
+    operations: snapshot.operations.map((op) =>
+      op.status === "in_progress" || op.status === "queued"
+        ? { ...op, status: "failed" }
+        : op,
+    ),
+    activities: snapshot.activities.map((act) =>
+      act.status === "running" ? { ...act, status: "completed" } : act,
+    ),
+  };
+}
+
 export function useCreativeChat() {
+  const [authStatus, setAuthStatus] = useState<AuthStatus>(() =>
+    getAuthToken() ? "checking" : "unauthenticated",
+  );
+  const [currentUser, setCurrentUser] = useState<EvaluatorUser | null>(null);
+  const [usageStats, setUsageStats] = useState<AuthSessionUsage | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [agentAuth, setAgentAuth] = useState<AgentAuthStatus | null>(null);
@@ -105,6 +165,10 @@ export function useCreativeChat() {
   const isUploadingRef = useRef(false);
   const isSubmittingPromptRef = useRef(false);
   const sessionEpochRef = useRef(0);
+  const authSessionEpochRef = useRef(0);
+  const submitSeqRef = useRef(0);
+  const uploadSeqRef = useRef(0);
+  const currentUserIdRef = useRef<string | null>(null);
   const lastConfirmedCategoryRef = useRef<{
     conversationId: string;
     categoryHint: CategoryFilter;
@@ -137,11 +201,14 @@ export function useCreativeChat() {
   );
 
   const refreshAgentAuth = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     setIsCheckingAuth(true);
     try {
       const authStatus = await fetchAgentAuthStatus();
+      if (sessionEpochRef.current !== epoch) return;
       setAgentAuth(authStatus);
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       setAgentAuth({
         authenticated: false,
         error: {
@@ -150,16 +217,21 @@ export function useCreativeChat() {
         },
       });
     } finally {
-      setIsCheckingAuth(false);
+      if (sessionEpochRef.current === epoch) {
+        setIsCheckingAuth(false);
+      }
     }
   }, []);
 
   const refreshCloudflareAuth = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     setIsCheckingCloudflareAuth(true);
     try {
       const authStatus = await fetchCloudflareAuthStatus();
+      if (sessionEpochRef.current !== epoch) return;
       setCloudflareAuth(authStatus);
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       setCloudflareAuth({
         authenticated: false,
         error: {
@@ -171,13 +243,17 @@ export function useCreativeChat() {
         },
       });
     } finally {
-      setIsCheckingCloudflareAuth(false);
+      if (sessionEpochRef.current === epoch) {
+        setIsCheckingCloudflareAuth(false);
+      }
     }
   }, []);
 
   const refreshHealth = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     try {
       const data = await fetchHealth();
+      if (sessionEpochRef.current !== epoch) return;
       setHealth(data);
       setHealthError(null);
       if (data.falModels) {
@@ -199,6 +275,7 @@ export function useCreativeChat() {
         setCloudflareAuth(null);
       }
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       setHealthError(err instanceof Error ? err.message : "Backend unavailable");
       setAgentAuth(null);
       setCloudflareAuth(null);
@@ -226,15 +303,69 @@ export function useCreativeChat() {
   );
 
   const refreshConversations = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     try {
       const list = await listConversations();
+      if (sessionEpochRef.current !== epoch) return;
       setConversations(list);
     } catch {
       // Health check already reports backend connectivity issues.
     }
   }, []);
 
-  useEffect(() => {
+  const resetWorkspaceState = useCallback(() => {
+    sessionEpochRef.current += 1;
+    authSessionEpochRef.current += 1;
+    submitSeqRef.current += 1;
+    uploadSeqRef.current += 1;
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    activeUploadsCountRef.current = 0;
+    isUploadingRef.current = false;
+    isSubmittingPromptRef.current = false;
+    categorySyncSeqRef.current += 1;
+    categorySyncQueueRef.current = Promise.resolve(true);
+    activeCategoryRef.current = "general";
+    activeConversationRef.current = null;
+    lastConfirmedCategoryRef.current = null;
+    pendingCategorySyncRef.current = null;
+    setIsStreaming(false);
+    setIsLoadingConversation(false);
+    setIsUploadingAttachment(false);
+    setIsCheckingAuth(false);
+    setIsCheckingCloudflareAuth(false);
+    setSubmittingInputId(null);
+    setCancellingResponseId(null);
+    setActiveConversation(null);
+    setConversations([]);
+    setActiveCategory("general");
+    setExecutionMode("live");
+    setLiveProvider("auto");
+    setFalTextModelState(DEFAULT_FAL_TEXT_MODEL);
+    setFalEditModelState(DEFAULT_FAL_EDIT_MODEL);
+    setSettings(DEFAULT_SETTINGS);
+    setHealth(null);
+    setHealthError(null);
+    setAgentAuth(null);
+    setCloudflareAuth(null);
+    setActionError(null);
+    updatePendingAttachments([]);
+    saveActiveConversationId(null);
+  }, [updatePendingAttachments]);
+
+  const resetAuthenticatedState = useCallback(
+    (reason?: string) => {
+      resetWorkspaceState();
+      currentUserIdRef.current = null;
+      setCurrentUser(null);
+      setUsageStats(null);
+      setAuthStatus("unauthenticated");
+      setAuthError(reason ?? null);
+    },
+    [resetWorkspaceState],
+  );
+
+  const loadAuthenticatedWorkspace = useCallback(() => {
     void refreshHealth();
     void refreshConversations();
     const savedId = readSavedConversationId();
@@ -261,13 +392,92 @@ export function useCreativeChat() {
           }
         })
         .finally(() => {
-          setIsLoadingConversation(false);
+          if (sessionEpochRef.current === mountEpoch) {
+            setIsLoadingConversation(false);
+          }
         });
     }
+  }, [refreshHealth, refreshConversations]);
+
+  useEffect(() => {
+    setOnUnauthorizedHandler((reason) => {
+      resetAuthenticatedState(reason || "Your session has expired. Please sign in again.");
+    });
+
+    const token = getAuthToken();
+    if (!token) {
+      setAuthStatus("unauthenticated");
+      return () => {
+        setOnUnauthorizedHandler(null);
+        streamAbortRef.current?.abort();
+      };
+    }
+
+    const mountEpoch = sessionEpochRef.current;
+    void fetchAuthSession()
+      .then((session) => {
+        if (sessionEpochRef.current !== mountEpoch) return;
+        currentUserIdRef.current = session.user.id;
+        setCurrentUser(session.user);
+        setUsageStats(session.usage);
+        setAuthError(null);
+        setAuthStatus("authenticated");
+        loadAuthenticatedWorkspace();
+      })
+      .catch((err) => {
+        if (sessionEpochRef.current !== mountEpoch) return;
+        setAuthToken(null);
+        const expiredMsg =
+          err instanceof ApiClientError && err.status === 401
+            ? "Your session has expired. Please sign in again."
+            : null;
+        resetAuthenticatedState(expiredMsg ?? undefined);
+      });
+
     return () => {
+      setOnUnauthorizedHandler(null);
       streamAbortRef.current?.abort();
     };
-  }, [refreshHealth, refreshConversations]);
+  }, [loadAuthenticatedWorkspace, resetAuthenticatedState]);
+
+  const login = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      if (isLoggingIn) return false;
+      setIsLoggingIn(true);
+      setAuthError(null);
+      try {
+        const session = await loginEvaluator(username, password);
+        resetWorkspaceState();
+        currentUserIdRef.current = session.user.id;
+        setCurrentUser(session.user);
+        setUsageStats(session.usage);
+        setAuthError(null);
+        setAuthStatus("authenticated");
+        loadAuthenticatedWorkspace();
+        return true;
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : "Failed to sign in.");
+        return false;
+      } finally {
+        setIsLoggingIn(false);
+      }
+    },
+    [isLoggingIn, loadAuthenticatedWorkspace, resetWorkspaceState],
+  );
+
+  const logout = useCallback(async () => {
+    sessionEpochRef.current += 1;
+    authSessionEpochRef.current += 1;
+    submitSeqRef.current += 1;
+    uploadSeqRef.current += 1;
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    try {
+      await logoutEvaluator();
+    } finally {
+      resetAuthenticatedState();
+    }
+  }, [resetAuthenticatedState]);
 
   const upsertAssistantMessage = useCallback(
     (
@@ -372,11 +582,57 @@ export function useCreativeChat() {
     [],
   );
 
+  const markAssistantStreamFailed = useCallback(
+    (
+      targetConversationId: string,
+      targetAssistantId: string,
+      targetResponseId: string | undefined,
+      error: {
+        code: string;
+        message: string;
+        retryPrompt?: string;
+        retryAttachments?: MessageAttachment[];
+      },
+    ) => {
+      setActiveConversation((prev) => {
+        if (!prev || prev.id !== targetConversationId) return prev;
+        const clearedActiveResponse =
+          prev.activeResponseId !== null && prev.activeResponseId === targetResponseId;
+        return {
+          ...prev,
+          activeResponseId: clearedActiveResponse ? null : prev.activeResponseId,
+          messages: prev.messages.map((m) => {
+            const matches =
+              m.id === targetAssistantId ||
+              (targetResponseId !== undefined &&
+                m.role === "assistant" &&
+                m.responseId === targetResponseId);
+            if (!matches) return m;
+            const failedSnapshot = buildFailedSnapshotOnError(m.snapshot);
+            return {
+              ...m,
+              isStreaming: false,
+              ...(failedSnapshot ? { snapshot: failedSnapshot } : {}),
+              clientError: {
+                code: error.code,
+                message: error.message,
+                ...(error.retryPrompt ? { retryPrompt: error.retryPrompt } : {}),
+                ...(error.retryAttachments ? { retryAttachments: error.retryAttachments } : {}),
+              },
+            };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
   const createTrackedStreamHandlers = useCallback(
     (params: {
       conversationId: string;
       initialAssistantId: string;
       initialResponseId?: string;
+      epoch?: number;
       retryPrompt?: string;
       retryAttachments?: MessageAttachment[];
       onConversation?: (payload: SseConversationPayload) => void;
@@ -386,61 +642,45 @@ export function useCreativeChat() {
         assistantId: params.initialAssistantId,
         responseId: params.initialResponseId,
       };
+      const isStale = () => params.epoch !== undefined && sessionEpochRef.current !== params.epoch;
 
       const handlers: SseStreamHandlers = {
         onConversation: (payload) => {
+          if (isStale()) return;
           state.assistantId = payload.assistantMessageId;
           params.onConversation?.(payload);
         },
         onSnapshot: (payload) => {
+          if (isStale()) return;
           state.assistantId = payload.assistantMessageId;
           state.responseId = payload.snapshot.responseId;
           upsertAssistantMessage(params.conversationId, state.assistantId, payload.snapshot, true);
         },
         onDone: (payload) => {
+          if (isStale()) return;
           state.settled = true;
           state.assistantId = payload.assistantMessageId;
           state.responseId = payload.snapshot.responseId;
           upsertAssistantMessage(params.conversationId, state.assistantId, payload.snapshot, false);
         },
         onError: (payload) => {
+          if (isStale()) return;
           state.settled = true;
           const targetId = payload.assistantMessageId ?? state.assistantId;
           state.assistantId = targetId;
           state.responseId = payload.responseId ?? state.responseId;
-          setActiveConversation((prev) => {
-            if (!prev || prev.id !== params.conversationId) return prev;
-            return {
-              ...prev,
-              messages: prev.messages.map((m) => {
-                const matches =
-                  m.id === targetId ||
-                  (state.responseId !== undefined &&
-                    m.role === "assistant" &&
-                    m.responseId === state.responseId);
-                return matches
-                  ? {
-                      ...m,
-                      isStreaming: false,
-                      clientError: {
-                        code: payload.code ?? "STREAM_ERROR",
-                        message: payload.message ?? "Generation stream encountered an error.",
-                        ...(params.retryPrompt ? { retryPrompt: params.retryPrompt } : {}),
-                        ...(params.retryAttachments
-                          ? { retryAttachments: params.retryAttachments }
-                          : {}),
-                      },
-                    }
-                  : m;
-              }),
-            };
+          markAssistantStreamFailed(params.conversationId, targetId, state.responseId, {
+            code: payload.code ?? "STREAM_ERROR",
+            message: payload.message ?? "Generation stream encountered an error.",
+            retryPrompt: params.retryPrompt,
+            retryAttachments: params.retryAttachments,
           });
         },
       };
 
       return { handlers, state };
     },
-    [upsertAssistantMessage],
+    [markAssistantStreamFailed, upsertAssistantMessage],
   );
 
   const enqueueConversationCategorySync = useCallback(
@@ -698,7 +938,9 @@ export function useCreativeChat() {
           );
         }
       } finally {
-        setIsLoadingConversation(false);
+        if (sessionEpochRef.current === selectEpoch) {
+          setIsLoadingConversation(false);
+        }
       }
     },
     [updatePendingAttachments],
@@ -706,9 +948,11 @@ export function useCreativeChat() {
 
   const removeConversation = useCallback(
     async (conversationId: string) => {
+      const requestEpoch = sessionEpochRef.current;
       setActionError(null);
       try {
         await deleteConversation(conversationId);
+        if (sessionEpochRef.current !== requestEpoch) return;
         setConversations((prev) => prev.filter((c) => c.id !== conversationId));
         if (activeConversationRef.current?.id === conversationId) {
           sessionEpochRef.current += 1;
@@ -726,6 +970,7 @@ export function useCreativeChat() {
           return prev;
         });
       } catch (err) {
+        if (sessionEpochRef.current !== requestEpoch) return;
         setActionError(
           err instanceof Error ? err.message : "Failed to delete conversation.",
         );
@@ -750,7 +995,36 @@ export function useCreativeChat() {
         return;
       }
 
+      const remainingSlotsPrecheck = Math.max(0, 4 - pendingAttachmentsRef.current.length);
+      const maxImageBytes = health?.uploadLimits?.maxImageBytes ?? DEFAULT_MAX_IMAGE_UPLOAD_BYTES;
+      const maxVideoBytes = Math.max(
+        0,
+        health?.uploadLimits?.maxVideoBytes ?? DEFAULT_MAX_VIDEO_UPLOAD_BYTES,
+      );
+      for (const file of fileArray.slice(0, remainingSlotsPrecheck)) {
+        if (isVideoFileCandidate(file)) {
+          if (maxVideoBytes === 0) {
+            setActionError("Video uploads are disabled while Video Studio V2 is coming soon.");
+            return;
+          }
+          if (file.size > maxVideoBytes) {
+            setActionError(
+              `Uploaded video exceeds the ${formatUploadLimitLabel(maxVideoBytes)} limit while Video Studio V2 is coming soon.`,
+            );
+            return;
+          }
+        } else if (file.size > maxImageBytes) {
+          setActionError(
+            `Uploaded image exceeds the ${formatUploadLimitLabel(maxImageBytes)} limit.`,
+          );
+          return;
+        }
+      }
+
       const uploadEpoch = sessionEpochRef.current;
+      const uploadAuthEpoch = authSessionEpochRef.current;
+      const uploadSeq = ++uploadSeqRef.current;
+      const uploadUserId = currentUserIdRef.current;
       isUploadingRef.current = true;
       activeUploadsCountRef.current += 1;
       setIsUploadingAttachment(true);
@@ -766,6 +1040,8 @@ export function useCreativeChat() {
 
         let targetConversation = activeConversationRef.current ?? activeConversation;
         let postCreateSyncPromise: Promise<boolean> | null = null;
+        let createdConversationId: string | null = null;
+        let uploadedValidInTurn = false;
 
         if (!targetConversation) {
           const initialCategory = activeCategoryRef.current;
@@ -777,9 +1053,16 @@ export function useCreativeChat() {
               : {}),
           });
           if (sessionEpochRef.current !== uploadEpoch) {
+            if (
+              authSessionEpochRef.current === uploadAuthEpoch &&
+              currentUserIdRef.current === uploadUserId
+            ) {
+              await deleteConversation(created.id).catch(() => undefined);
+            }
             return;
           }
 
+          createdConversationId = created.id;
           lastConfirmedCategoryRef.current = {
             conversationId: created.id,
             categoryHint: created.categoryHint,
@@ -801,20 +1084,66 @@ export function useCreativeChat() {
           }
         }
 
-        const remainingSlots = Math.max(0, 4 - pendingAttachmentsRef.current.length);
-        const uploadedList: MessageAttachment[] = [];
-        for (const file of fileArray.slice(0, remainingSlots)) {
-          const uploaded = await uploadMediaAttachment(targetConversation.id, file);
-          if (sessionEpochRef.current !== uploadEpoch) {
-            return;
+        try {
+          const remainingSlots = Math.max(0, 4 - pendingAttachmentsRef.current.length);
+          for (const file of fileArray.slice(0, remainingSlots)) {
+            const uploaded = await uploadMediaAttachment(targetConversation.id, file);
+            if (sessionEpochRef.current !== uploadEpoch) {
+              if (
+                authSessionEpochRef.current === uploadAuthEpoch &&
+                currentUserIdRef.current === uploadUserId &&
+                createdConversationId !== null &&
+                !uploadedValidInTurn &&
+                pendingAttachmentsRef.current.length === 0
+              ) {
+                await deleteConversation(createdConversationId).catch(() => undefined);
+              }
+              return;
+            }
+            uploadedValidInTurn = true;
+            updatePendingAttachments((prev) => [...prev, uploaded].slice(0, 4));
           }
-          uploadedList.push(uploaded);
-        }
-        if (uploadedList.length > 0) {
-          updatePendingAttachments((prev) => [...prev, ...uploadedList].slice(0, 4));
-        }
-        if (postCreateSyncPromise) {
-          await postCreateSyncPromise;
+          if (postCreateSyncPromise) {
+            await postCreateSyncPromise;
+          }
+        } catch (uploadErr) {
+          const uploadErrorMessage =
+            uploadErr instanceof Error
+              ? uploadErr.message
+              : "Failed to upload reference image or video.";
+          const syncInFlight = postCreateSyncPromise ?? pendingCategorySyncRef.current;
+          if (syncInFlight) {
+            await syncInFlight.catch(() => false);
+          }
+
+          const sameAuthSession =
+            authSessionEpochRef.current === uploadAuthEpoch &&
+            currentUserIdRef.current === uploadUserId;
+          const activeNow = activeConversationRef.current;
+          const shouldCleanupOrphan =
+            sameAuthSession &&
+            createdConversationId !== null &&
+            !uploadedValidInTurn &&
+            pendingAttachmentsRef.current.length === 0 &&
+            (activeNow?.id !== createdConversationId || activeNow.messages.length === 0);
+
+          if (shouldCleanupOrphan && createdConversationId) {
+            if (sessionEpochRef.current === uploadEpoch) {
+              if (activeConversationRef.current?.id === createdConversationId) {
+                activeConversationRef.current = null;
+                lastConfirmedCategoryRef.current = null;
+                pendingCategorySyncRef.current = null;
+                setActiveConversation(null);
+                saveActiveConversationId(null);
+              }
+              setConversations((prev) => prev.filter((c) => c.id !== createdConversationId));
+            }
+            await deleteConversation(createdConversationId).catch(() => undefined);
+          }
+
+          if (sessionEpochRef.current === uploadEpoch) {
+            setActionError(uploadErrorMessage);
+          }
         }
       } catch (err) {
         if (sessionEpochRef.current === uploadEpoch) {
@@ -823,15 +1152,20 @@ export function useCreativeChat() {
           );
         }
       } finally {
-        activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
-        isUploadingRef.current = false;
-        setIsUploadingAttachment(false);
+        if (authSessionEpochRef.current === uploadAuthEpoch) {
+          activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
+        }
+        if (uploadSeqRef.current === uploadSeq) {
+          isUploadingRef.current = false;
+          setIsUploadingAttachment(false);
+        }
       }
     },
     [
       activeConversation,
       enqueueConversationCategorySync,
       executionMode,
+      health?.uploadLimits,
       isStreaming,
       isUploadingAttachment,
       liveProvider,
@@ -906,6 +1240,8 @@ export function useCreativeChat() {
       if (!trimmed || isStreaming || isSubmittingPromptRef.current) return false;
       isSubmittingPromptRef.current = true;
       const submitEpoch = sessionEpochRef.current;
+      const submitAuthEpoch = authSessionEpochRef.current;
+      const submitSeq = ++submitSeqRef.current;
 
       setActionError(null);
       try {
@@ -1019,9 +1355,11 @@ export function useCreativeChat() {
         const { handlers, state: streamState } = createTrackedStreamHandlers({
           conversationId,
           initialAssistantId: tempAssistantId,
+          epoch: submitEpoch,
           retryPrompt: trimmed,
           retryAttachments: activeAttachments.length > 0 ? activeAttachments : undefined,
           onConversation: (payload) => {
+            if (sessionEpochRef.current !== submitEpoch) return;
             setActiveConversation((prev) => {
               if (!prev || prev.id !== conversationId) return prev;
               const updatedMessages = prev.messages.map((m) => {
@@ -1065,7 +1403,11 @@ export function useCreativeChat() {
             controller.signal,
           );
 
-          if (!streamState.settled && !controller.signal.aborted) {
+          if (
+            sessionEpochRef.current === submitEpoch &&
+            !streamState.settled &&
+            !controller.signal.aborted
+          ) {
             finalizeUnexpectedSseEof(
               conversationId,
               streamState.assistantId,
@@ -1075,6 +1417,9 @@ export function useCreativeChat() {
             );
           }
         } catch (err) {
+          if (sessionEpochRef.current !== submitEpoch) {
+            return false;
+          }
           if (err instanceof Error && err.name === "AbortError") {
             markAssistantStreamSettled(conversationId, streamState.assistantId, streamState.responseId);
             return true;
@@ -1084,41 +1429,35 @@ export function useCreativeChat() {
           const message =
             err instanceof Error ? err.message : "Failed to send creative request.";
 
-          setActiveConversation((prev) => {
-            if (!prev || prev.id !== conversationId) return prev;
-            return {
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === streamState.assistantId ||
-                (streamState.responseId !== undefined &&
-                  m.role === "assistant" &&
-                  m.responseId === streamState.responseId)
-                  ? {
-                      ...m,
-                      isStreaming: false,
-                      clientError: {
-                        code,
-                        message,
-                        retryPrompt: trimmed,
-                        ...(activeAttachments.length > 0
-                          ? { retryAttachments: activeAttachments }
-                          : {}),
-                      },
-                    }
-                  : m,
-              ),
-            };
+          markAssistantStreamFailed(conversationId, streamState.assistantId, streamState.responseId, {
+            code,
+            message,
+            retryPrompt: trimmed,
+            retryAttachments: activeAttachments.length > 0 ? activeAttachments : undefined,
           });
         } finally {
-          setIsStreaming(false);
           if (streamAbortRef.current === controller) {
             streamAbortRef.current = null;
           }
-          void refreshConversations();
+          if (sessionEpochRef.current === submitEpoch) {
+            setIsStreaming(false);
+            void refreshConversations();
+          }
+          if (authSessionEpochRef.current === submitAuthEpoch) {
+            void fetchAuthSession()
+              .then((s) => {
+                if (authSessionEpochRef.current === submitAuthEpoch) {
+                  setUsageStats(s.usage);
+                }
+              })
+              .catch(() => undefined);
+          }
         }
         return true;
       } finally {
-        isSubmittingPromptRef.current = false;
+        if (submitSeqRef.current === submitSeq) {
+          isSubmittingPromptRef.current = false;
+        }
       }
     },
     [
@@ -1131,6 +1470,7 @@ export function useCreativeChat() {
       health,
       isStreaming,
       liveProvider,
+      markAssistantStreamFailed,
       markAssistantStreamSettled,
       refreshConversations,
       settings.askWhenAmbiguous,
@@ -1153,6 +1493,7 @@ export function useCreativeChat() {
         .find((m) => m.role === "assistant" && m.responseId === responseId);
       const assistantId = targetAssistant?.id ?? createClientId("assistant");
 
+      const answerEpoch = sessionEpochRef.current;
       const controller = new AbortController();
       streamAbortRef.current = controller;
       setSubmittingInputId(inputRequestId);
@@ -1172,6 +1513,7 @@ export function useCreativeChat() {
         conversationId,
         initialAssistantId: assistantId,
         initialResponseId: responseId,
+        epoch: answerEpoch,
       });
 
       try {
@@ -1182,7 +1524,11 @@ export function useCreativeChat() {
           controller.signal,
         );
 
-        if (!streamState.settled && !controller.signal.aborted) {
+        if (
+          sessionEpochRef.current === answerEpoch &&
+          !streamState.settled &&
+          !controller.signal.aborted
+        ) {
           finalizeUnexpectedSseEof(
             conversationId,
             streamState.assistantId,
@@ -1190,37 +1536,26 @@ export function useCreativeChat() {
           );
         }
       } catch (err) {
+        if (sessionEpochRef.current !== answerEpoch) return;
         if (err instanceof Error && err.name === "AbortError") {
           markAssistantStreamSettled(conversationId, streamState.assistantId, streamState.responseId);
         } else {
           const message = err instanceof Error ? err.message : "Failed to submit answer.";
           const code = err instanceof ApiClientError ? err.code : "ANSWER_FAILED";
-          setActiveConversation((prev) => {
-            if (!prev || prev.id !== conversationId) return prev;
-            return {
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === streamState.assistantId ||
-                (streamState.responseId !== undefined &&
-                  m.role === "assistant" &&
-                  m.responseId === streamState.responseId)
-                  ? {
-                      ...m,
-                      isStreaming: false,
-                      clientError: { code, message },
-                    }
-                  : m,
-              ),
-            };
+          markAssistantStreamFailed(conversationId, streamState.assistantId, streamState.responseId, {
+            code,
+            message,
           });
         }
       } finally {
-        setSubmittingInputId(null);
-        setIsStreaming(false);
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
         }
-        void refreshConversations();
+        if (sessionEpochRef.current === answerEpoch) {
+          setSubmittingInputId(null);
+          setIsStreaming(false);
+          void refreshConversations();
+        }
       }
     },
     [
@@ -1228,6 +1563,7 @@ export function useCreativeChat() {
       createTrackedStreamHandlers,
       finalizeUnexpectedSseEof,
       isStreaming,
+      markAssistantStreamFailed,
       markAssistantStreamSettled,
       refreshConversations,
     ],
@@ -1236,15 +1572,18 @@ export function useCreativeChat() {
   const cancelGeneration = useCallback(
     async (responseId: string) => {
       if (!activeConversation) return;
+      const cancelEpoch = sessionEpochRef.current;
       const conversationId = activeConversation.id;
       setCancellingResponseId(responseId);
       try {
         const { assistantMessageId, snapshot } = await cancelResponse(responseId);
+        if (sessionEpochRef.current !== cancelEpoch) return;
         streamAbortRef.current?.abort();
         upsertAssistantMessage(conversationId, assistantMessageId, snapshot, false);
         setIsStreaming(false);
         void refreshConversations();
       } catch (err) {
+        if (sessionEpochRef.current !== cancelEpoch) return;
         const message = err instanceof Error ? err.message : "Failed to cancel generation.";
         setActiveConversation((prev) => {
           if (!prev || prev.id !== conversationId) return prev;
@@ -1261,7 +1600,9 @@ export function useCreativeChat() {
           };
         });
       } finally {
-        setCancellingResponseId(null);
+        if (sessionEpochRef.current === cancelEpoch) {
+          setCancellingResponseId(null);
+        }
       }
     },
     [activeConversation, refreshConversations, upsertAssistantMessage],
@@ -1276,6 +1617,7 @@ export function useCreativeChat() {
         .find((m) => m.role === "assistant" && m.responseId === responseId);
       const assistantId = targetAssistant?.id ?? createClientId("assistant");
 
+      const reconnectEpoch = sessionEpochRef.current;
       const controller = new AbortController();
       streamAbortRef.current = controller;
       setIsStreaming(true);
@@ -1296,12 +1638,17 @@ export function useCreativeChat() {
         conversationId,
         initialAssistantId: assistantId,
         initialResponseId: responseId,
+        epoch: reconnectEpoch,
       });
 
       try {
         await reconnectResponseStream(responseId, handlers, controller.signal);
 
-        if (!streamState.settled && !controller.signal.aborted) {
+        if (
+          sessionEpochRef.current === reconnectEpoch &&
+          !streamState.settled &&
+          !controller.signal.aborted
+        ) {
           finalizeUnexpectedSseEof(
             conversationId,
             streamState.assistantId,
@@ -1309,36 +1656,25 @@ export function useCreativeChat() {
           );
         }
       } catch (err) {
+        if (sessionEpochRef.current !== reconnectEpoch) return;
         if (err instanceof Error && err.name === "AbortError") {
           markAssistantStreamSettled(conversationId, streamState.assistantId, streamState.responseId);
         } else {
           const message = err instanceof Error ? err.message : "Could not reconnect stream.";
           const code = err instanceof ApiClientError ? err.code : "RECONNECT_FAILED";
-          setActiveConversation((prev) => {
-            if (!prev || prev.id !== conversationId) return prev;
-            return {
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === streamState.assistantId ||
-                (streamState.responseId !== undefined &&
-                  m.role === "assistant" &&
-                  m.responseId === streamState.responseId)
-                  ? {
-                      ...m,
-                      isStreaming: false,
-                      clientError: { code, message },
-                    }
-                  : m,
-              ),
-            };
+          markAssistantStreamFailed(conversationId, streamState.assistantId, streamState.responseId, {
+            code,
+            message,
           });
         }
       } finally {
-        setIsStreaming(false);
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
         }
-        void refreshConversations();
+        if (sessionEpochRef.current === reconnectEpoch) {
+          setIsStreaming(false);
+          void refreshConversations();
+        }
       }
     },
     [
@@ -1346,6 +1682,7 @@ export function useCreativeChat() {
       createTrackedStreamHandlers,
       finalizeUnexpectedSseEof,
       isStreaming,
+      markAssistantStreamFailed,
       markAssistantStreamSettled,
       refreshConversations,
     ],
@@ -1374,6 +1711,13 @@ export function useCreativeChat() {
   );
 
   return {
+    authStatus,
+    currentUser,
+    usageStats,
+    authError,
+    isLoggingIn,
+    login,
+    logout,
     health,
     healthError,
     agentAuth,

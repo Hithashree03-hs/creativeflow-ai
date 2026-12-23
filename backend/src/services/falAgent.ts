@@ -19,20 +19,26 @@ import {
 import { env } from "../config/env.js";
 import {
   AUTHORIZED_FAL_EDIT_MODELS,
+  isAuthorizedFalEditModel,
   isAuthorizedFalModel,
   resolveAuthorizedFalEditModel,
   resolveAuthorizedFalTextModel,
   type AuthorizedFalEditModelId,
 } from "../config/falModels.js";
-import { HttpError } from "../middleware/errorHandler.js";
+import { HttpError, scrubErrorMessageForClient } from "../middleware/errorHandler.js";
+import { isAllowedArtifactMediaUrl } from "../utils/mediaUrl.js";
+import { redactSecrets } from "../utils/redact.js";
 import type {
   AnswerSubmissionInput,
   AspectRatioPreference,
+  ConversationCategoryHint,
+  DirectEditSubmissionState,
   NormalizedActivity,
   NormalizedAgentSnapshot,
   NormalizedArtifact,
   NormalizedInputRequest,
   NormalizedOperation,
+  PendingDirectEditMetadata,
   ResolvedTurnAttachment,
 } from "../types/agent.js";
 
@@ -94,16 +100,133 @@ export type FalSubscribeFn = (
     input: Record<string, unknown>;
     abortSignal?: AbortSignal;
     logs?: boolean;
+    onBeforeSubmit?: () => void | Promise<void>;
+    onSubmitted?: (requestId: string) => void | Promise<void>;
   },
 ) => Promise<{ data: unknown; requestId: string }>;
 
+export interface SingleAttemptFalSubscribeOptions {
+  key: string;
+  queue: Pick<FalClient["queue"], "subscribeToStatus" | "result">;
+  fetchImpl?: typeof fetch;
+}
+
+const FAL_SUBMISSION_UNCERTAIN_MESSAGE =
+  "The fal.ai image edit submission timed out or lost connection before confirmation. It was not automatically retried to avoid duplicate charges; please verify before submitting again.";
+
+/**
+ * Submits a direct fal.ai image-edit queue request exactly once (no internal retries on
+ * 429/502/503/504 or transport failures), then delegates read-only status polling and
+ * result retrieval to the official SDK queue client using the returned request_id.
+ */
+export function createSingleAttemptFalSubscribe({
+  key,
+  queue,
+  fetchImpl = fetch,
+}: SingleAttemptFalSubscribeOptions): FalSubscribeFn {
+  return async (endpointId, options) => {
+    if (!isAuthorizedFalEditModel(endpointId)) {
+      throw new HttpError(
+        403,
+        "FAL_MODEL_NOT_AUTHORIZED",
+        `Model "${endpointId}" is not authorized for direct image editing. Only the six GoStudio-authorized models are permitted.`,
+      );
+    }
+
+    if (options.abortSignal?.aborted) {
+      const abortErr = new Error("Request aborted before submission.");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    await options.onBeforeSubmit?.();
+
+    const targetUrl = `https://queue.fal.run/${endpointId}`;
+    let response: Response;
+    try {
+      response = await fetchImpl(targetUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Key ${key}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(options.input),
+        signal: options.abortSignal,
+      });
+    } catch (err) {
+      if (options.abortSignal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw err;
+      }
+      throw new HttpError(504, "FAL_SUBMISSION_UNCERTAIN", FAL_SUBMISSION_UNCERTAIN_MESSAGE);
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    const requestIdHeader = response.headers.get("x-fal-request-id") || undefined;
+    const timeoutTypeHeader = response.headers.get("x-fal-request-timeout-type") || undefined;
+
+    if (!response.ok) {
+      let body: unknown;
+      if (contentType.includes("application/json")) {
+        body = await response.json().catch(() => undefined);
+      } else {
+        body = await response.text().catch(() => undefined);
+      }
+      const message =
+        extractBodyDetail(body) || `HTTP ${response.status}: ${response.statusText || "Request failed"}`;
+      throw new ApiError({
+        message,
+        status: response.status,
+        body,
+        requestId: requestIdHeader,
+        timeoutType: timeoutTypeHeader,
+      });
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new HttpError(
+        502,
+        "FAL_SUBMISSION_UNCERTAIN",
+        "The fal.ai image edit submission returned an unreadable confirmation response. It was not automatically retried to avoid duplicate charges; please verify before submitting again.",
+      );
+    }
+
+    const submittedRequestId =
+      payload && typeof payload === "object" && "request_id" in payload
+        ? (payload as { request_id?: unknown }).request_id
+        : undefined;
+    if (typeof submittedRequestId !== "string" || submittedRequestId.trim().length === 0) {
+      throw new HttpError(
+        502,
+        "FAL_SUBMISSION_UNCERTAIN",
+        "The fal.ai image edit submission did not return a request_id. It was not automatically retried to avoid duplicate charges; please verify before submitting again.",
+      );
+    }
+
+    const requestId = submittedRequestId.trim();
+    await options.onSubmitted?.(requestId);
+    await queue.subscribeToStatus(endpointId as never, {
+      requestId,
+      logs: options.logs,
+      abortSignal: options.abortSignal,
+    });
+    return (await queue.result(endpointId as never, {
+      requestId,
+      abortSignal: options.abortSignal,
+    })) as { data: unknown; requestId: string };
+  };
+}
+
 export function getFalSubscribe(): FalSubscribeFn {
-  const client = getFalClientForKey(env.falKey);
-  return (endpointId, options) =>
-    client.subscribe(endpointId as never, options as never) as Promise<{
-      data: unknown;
-      requestId: string;
-    }>;
+  const key = env.falKey;
+  const client = getFalClientForKey(key);
+  return createSingleAttemptFalSubscribe({
+    key: key!,
+    queue: client.queue,
+  });
 }
 
 export function normalizeArtifact(artifact: AgentArtifact): NormalizedArtifact {
@@ -254,24 +377,9 @@ export function toSdkAnswer(input: AnswerSubmissionInput): AgentAnswer {
 }
 
 export function sanitizeErrorMessage(message: string): string {
-  // Only redact credential-shaped tokens (colon-separated key:secret or 16+ char tokens for Key,
-  // or 6+ char bearer tokens), avoiding false positives on normal English phrases like "key requires" or "key to".
-  let safe = message.replace(
-    /\b(Key|Bearer)\s+(?=[A-Za-z0-9._-]+:[A-Za-z0-9._-]+|[A-Za-z0-9:._-]{16,})[A-Za-z0-9:._-]+/gi,
-    "$1 [REDACTED]",
-  );
-  safe = safe.replace(/\bBearer\s+[A-Za-z0-9:._-]{6,}/gi, "Bearer [REDACTED]");
-  safe = safe.replace(/(\/accounts\/)([^/\s?#]+)(\/ai\/)/gi, "$1[REDACTED]$3");
-  if (env.falKey) {
-    safe = safe.replaceAll(env.falKey, "[REDACTED]");
-  }
-  if (env.cloudflareApiToken) {
-    safe = safe.replaceAll(env.cloudflareApiToken, "[REDACTED]");
-  }
-  if (env.cloudflareAccountId) {
-    safe = safe.replaceAll(env.cloudflareAccountId, "[REDACTED]");
-  }
-  return safe;
+  return redactSecrets(message, {
+    secrets: [env.falKey, env.cloudflareApiToken, env.cloudflareAccountId, env.authSecret, env.databaseUrl],
+  });
 }
 
 function formatDetailSentence(detail: string): string {
@@ -337,7 +445,7 @@ export function mapSdkError(err: unknown): {
     return {
       statusCode: err.statusCode,
       code: err.code,
-      message: sanitizeErrorMessage(err.message),
+      message: scrubErrorMessageForClient(err.message),
     };
   }
 
@@ -346,12 +454,16 @@ export function mapSdkError(err: unknown): {
     const lower = detail.toLowerCase();
 
     if (status === 401) {
-      const reason = detail ? ` (${detail})` : "";
+      const reason = detail && env.nodeEnv !== "production" ? ` (${detail})` : "";
+      const setupHint =
+        env.nodeEnv === "production"
+          ? "Check the server FAL_KEY configuration."
+          : "Verify that FAL_KEY in backend/.env is valid and not expired.";
       return {
         statusCode: 401,
         code: "FAL_AUTH_INVALID",
         requestId,
-        message: `fal Agent API rejected FAL_KEY with HTTP 401${reason}. Verify that FAL_KEY in backend/.env is valid and not expired.`,
+        message: `fal Agent API rejected FAL_KEY with HTTP 401${reason}. ${setupHint}`,
       };
     }
 
@@ -482,11 +594,27 @@ export function mapSdkError(err: unknown): {
 export function logSafeAgentError(
   context: string,
   mapped: { statusCode: number; code: string; message: string; requestId?: string },
+  httpRequestId?: string,
 ): void {
-  const reqIdPart = mapped.requestId ? ` requestId=${mapped.requestId}` : "";
+  const reqIdPart = httpRequestId
+    ? ` httpRequestId=${httpRequestId}`
+    : "";
+  const upstreamIdPart = mapped.requestId ? ` requestId=${mapped.requestId}` : "";
   console.error(
-    `[backend] ${context}: status=${mapped.statusCode} code=${mapped.code}${reqIdPart} message="${mapped.message}"`,
+    `[backend] ${context}: status=${mapped.statusCode} code=${mapped.code}${reqIdPart}${upstreamIdPart} message="${sanitizeErrorMessage(mapped.message)}"`,
   );
+}
+
+export interface DirectEditPersistenceHooks {
+  onBeforeSubmit?: (metadata: PendingDirectEditMetadata) => void | Promise<void>;
+  onSubmitted?: (
+    requestId: string,
+    metadata: PendingDirectEditMetadata,
+  ) => void | Promise<void>;
+  onStateChange?: (
+    metadata: PendingDirectEditMetadata,
+    snapshot: NormalizedAgentSnapshot,
+  ) => void | Promise<void>;
 }
 
 export interface CreateTurnParams {
@@ -497,15 +625,24 @@ export interface CreateTurnParams {
   askWhenAmbiguous?: boolean;
   reviewBeforeGenerating?: boolean;
   falModel?: string;
+  categoryHint?: ConversationCategoryHint;
   attachments?: ResolvedTurnAttachment[];
   idempotencyKey?: string;
   signal?: AbortSignal;
+  directEditHooks?: DirectEditPersistenceHooks;
 }
 
 export interface FalAgentService {
   isVideoSupported?(): boolean;
   assertConfigured?(): void;
   abortConversationRuns?(conversationId: string): void;
+  hasDirectEditRun?(responseId: string): boolean;
+  getPendingDirectEdit?(responseId: string): PendingDirectEditMetadata | undefined;
+  getDirectEditMetadata?(responseId: string): PendingDirectEditMetadata | undefined;
+  restoreDirectEditRun?(
+    metadata: PendingDirectEditMetadata,
+    snapshot: NormalizedAgentSnapshot,
+  ): void;
   verifyAuth(signal?: AbortSignal): Promise<{ authenticated: true }>;
   createConversation(title?: string, signal?: AbortSignal): Promise<string>;
   retrieveConversation(
@@ -527,7 +664,11 @@ export interface FalAgentService {
     responseId: string,
     conversationId: string,
     input: { inputRequestId: string; answer: AnswerSubmissionInput },
-    options?: { idempotencyKey?: string; signal?: AbortSignal },
+    options?: {
+      idempotencyKey?: string;
+      signal?: AbortSignal;
+      directEditHooks?: DirectEditPersistenceHooks;
+    },
   ): Promise<NormalizedAgentSnapshot>;
   cancelResponse(
     responseId: string,
@@ -537,8 +678,13 @@ export interface FalAgentService {
   retrieveArtifact(artifactId: string, signal?: AbortSignal): Promise<NormalizedArtifact>;
 }
 
+const DEFAULT_DIRECT_EDIT_MAX_ENTRIES = 200;
+const DEFAULT_DIRECT_EDIT_TTL_MS = 60 * 60 * 1000;
+
 export interface CreateFalAgentServiceOptions {
   videoEnabled?: boolean;
+  directEditMaxEntries?: number;
+  directEditTtlMs?: number;
 }
 
 interface DirectEditRunState {
@@ -550,10 +696,26 @@ interface DirectEditRunState {
   aspectRatio?: AspectRatioPreference;
   imageUrls: string[];
   approvalRequestId: string;
+  submissionState: DirectEditSubmissionState;
+  claimedAt?: string;
+  submittedAt?: string;
+  updatedAt?: string;
+  falRequestId?: string;
+  lastErrorCode?: string;
+  lastErrorMessage?: string;
+  hooks?: DirectEditPersistenceHooks;
   snapshot: NormalizedAgentSnapshot;
   cancelled: boolean;
+  executionInFlight: boolean;
   abortController: AbortController;
   listeners: Set<() => void>;
+  finishedAt?: number;
+}
+
+interface DirectEditArtifactEntry {
+  artifact: NormalizedArtifact;
+  conversationId: string;
+  storedAt: number;
 }
 
 const GPT_IMAGE_2_SIZE_MAP: Partial<Record<AspectRatioPreference, string>> = {
@@ -610,7 +772,7 @@ function extractEditedImages(
   for (const item of images) {
     if (!item || typeof item !== "object") continue;
     const record = item as { url?: unknown; content_type?: unknown };
-    if (typeof record.url === "string" && record.url.startsWith("https://")) {
+    if (typeof record.url === "string" && isAllowedArtifactMediaUrl(record.url)) {
       results.push({
         url: record.url,
         mimeType:
@@ -663,8 +825,77 @@ export function createFalAgentService(
             "Injected fal test client does not provide a subscribe handler.",
           );
         });
+  const directEditMaxEntries = Math.max(1, options.directEditMaxEntries ?? DEFAULT_DIRECT_EDIT_MAX_ENTRIES);
+  const directEditTtlMs = Math.max(1, options.directEditTtlMs ?? DEFAULT_DIRECT_EDIT_TTL_MS);
   const directEditRuns = new Map<string, DirectEditRunState>();
-  const directEditArtifacts = new Map<string, NormalizedArtifact>();
+  const directEditArtifacts = new Map<string, DirectEditArtifactEntry>();
+
+  function isTerminalDirectEditRun(run: DirectEditRunState): boolean {
+    return run.cancelled || run.snapshot.terminal;
+  }
+
+  function getActiveArtifactIds(): Set<string> {
+    const protectedIds = new Set<string>();
+    for (const run of directEditRuns.values()) {
+      if (isTerminalDirectEditRun(run)) continue;
+      for (const id of run.snapshot.finalArtifactIds) {
+        protectedIds.add(id);
+      }
+      for (const artifact of run.snapshot.artifacts) {
+        protectedIds.add(artifact.id);
+      }
+    }
+    return protectedIds;
+  }
+
+  function pruneDirectEditCaches(now = Date.now()): void {
+    // 1. Evict terminal runs past TTL; never evict active or waiting_for_input pending edits.
+    for (const [responseId, run] of directEditRuns.entries()) {
+      if (!isTerminalDirectEditRun(run)) continue;
+      const finishedAt = run.finishedAt ?? now;
+      if (now - finishedAt >= directEditTtlMs) {
+        directEditRuns.delete(responseId);
+      }
+    }
+
+    // 2. Bound total directEditRuns map size by evicting oldest terminal entries only.
+    while (directEditRuns.size > directEditMaxEntries) {
+      let oldestId: string | undefined;
+      let oldestFinishedAt = Number.POSITIVE_INFINITY;
+      for (const [responseId, run] of directEditRuns.entries()) {
+        if (!isTerminalDirectEditRun(run)) continue;
+        const finishedAt = run.finishedAt ?? now;
+        if (finishedAt < oldestFinishedAt) {
+          oldestFinishedAt = finishedAt;
+          oldestId = responseId;
+        }
+      }
+      if (!oldestId) break;
+      directEditRuns.delete(oldestId);
+    }
+
+    // 3. Evict artifacts past TTL and bound map size, preserving artifacts referenced by active runs.
+    const protectedArtifactIds = getActiveArtifactIds();
+    for (const [artifactId, entry] of directEditArtifacts.entries()) {
+      if (protectedArtifactIds.has(artifactId)) continue;
+      if (now - entry.storedAt >= directEditTtlMs) {
+        directEditArtifacts.delete(artifactId);
+      }
+    }
+    while (directEditArtifacts.size > directEditMaxEntries) {
+      let oldestArtifactId: string | undefined;
+      let oldestStoredAt = Number.POSITIVE_INFINITY;
+      for (const [artifactId, entry] of directEditArtifacts.entries()) {
+        if (protectedArtifactIds.has(artifactId)) continue;
+        if (entry.storedAt < oldestStoredAt) {
+          oldestStoredAt = entry.storedAt;
+          oldestArtifactId = artifactId;
+        }
+      }
+      if (!oldestArtifactId) break;
+      directEditArtifacts.delete(oldestArtifactId);
+    }
+  }
 
   function notifyEditListeners(run: DirectEditRunState): void {
     for (const listener of run.listeners) {
@@ -683,146 +914,297 @@ export function createFalAgentService(
       isDemo: false,
       sequenceNumber: run.snapshot.sequenceNumber + 1,
     };
+    if (run.snapshot.terminal && run.finishedAt === undefined) {
+      run.finishedAt = Date.now();
+      pruneDirectEditCaches(run.finishedAt);
+    }
     notifyEditListeners(run);
   }
 
+  function buildDirectEditMetadata(run: DirectEditRunState): PendingDirectEditMetadata {
+    return {
+      responseId: run.responseId,
+      conversationId: run.conversationId,
+      falConversationId: run.falConversationId,
+      editModel: run.editModel,
+      prompt: run.prompt,
+      ...(run.aspectRatio ? { aspectRatio: run.aspectRatio } : {}),
+      imageUrls: [...run.imageUrls],
+      approvalRequestId: run.approvalRequestId,
+      submissionState: run.submissionState,
+      ...(run.claimedAt ? { claimedAt: run.claimedAt } : {}),
+      ...(run.submittedAt ? { submittedAt: run.submittedAt } : {}),
+      ...(run.updatedAt ? { updatedAt: run.updatedAt } : {}),
+      ...(run.falRequestId ? { falRequestId: run.falRequestId } : {}),
+      ...(run.lastErrorCode ? { lastErrorCode: run.lastErrorCode } : {}),
+      ...(run.lastErrorMessage ? { lastErrorMessage: run.lastErrorMessage } : {}),
+    };
+  }
+
+  function isUncertainDirectEditError(
+    err: unknown,
+    mapped: { statusCode: number; code: string },
+    submitAttempted: boolean,
+    hasRequestId: boolean,
+  ): boolean {
+    if (hasRequestId) return false;
+    if (!submitAttempted) return false;
+    if (mapped.code === "FAL_SUBMISSION_UNCERTAIN") return true;
+    if (err instanceof ApiError) {
+      return err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504;
+    }
+    if (err instanceof Error && err.name === "AbortError") {
+      return true;
+    }
+    return mapped.code === "FAL_NETWORK_ERROR" || mapped.code === "FAL_PROTOCOL_ERROR";
+  }
+
   async function executeDirectEditRun(run: DirectEditRunState): Promise<void> {
-    await Promise.resolve();
-    if (run.cancelled) return;
-
-    const opId = run.snapshot.operations[0]?.id ?? `fal_edit_op_${randomUUID()}`;
-    const activityId = `fal_edit_act_${randomUUID()}`;
-    const startedAt = Date.now();
-
-    const runningOp: NormalizedOperation = {
-      id: opId,
-      kind: "fal.image_edit",
-      name: run.editModel,
-      status: "in_progress",
-      artifactIds: [],
-      error: null,
-      progress: {
-        completed: 1,
-        total: 2,
-        message: `Editing image with ${run.editModel}`,
-      },
-    };
-
-    const runningActivity: NormalizedActivity = {
-      id: activityId,
-      kind: "tool",
-      label: `fal Image Edit · ${run.editModel}`,
-      status: "running",
-    };
-
-    updateEditSnapshot(run, {
-      status: "in_progress",
-      phase: "running",
-      outputText: `Editing image with ${run.editModel}...`,
-      operations: [runningOp],
-      activities: [runningActivity],
-      stopped: false,
-      terminal: false,
-    });
+    if (
+      run.cancelled ||
+      run.snapshot.terminal ||
+      run.executionInFlight ||
+      run.submissionState === "submitted" ||
+      run.submissionState === "submission_uncertain" ||
+      run.submissionState === "completed" ||
+      run.submissionState === "failed" ||
+      run.submissionState === "cancelled"
+    ) {
+      return;
+    }
+    run.executionInFlight = true;
+    const nowIso = new Date().toISOString();
+    run.submissionState = "submitting";
+    run.claimedAt = run.claimedAt ?? nowIso;
+    run.updatedAt = nowIso;
 
     try {
-      const subscribe = resolveSubscribeProvider();
-      const result = await subscribe(run.editModel, {
-        input: buildDirectEditInput(run.editModel, run.prompt, run.imageUrls, run.aspectRatio),
-        abortSignal: run.abortController.signal,
-        logs: true,
-      });
-
+      await Promise.resolve();
       if (run.cancelled) return;
 
-      const editedImages = extractEditedImages(result.data);
-      if (editedImages.length === 0) {
-        throw new HttpError(
-          502,
-          "FAL_EMPTY_EDIT_OUTPUT",
-          `Model ${run.editModel} completed without returning an image URL.`,
-        );
-      }
+      const opId = run.snapshot.operations[0]?.id ?? `fal_edit_op_${randomUUID()}`;
+      const activityId = `fal_edit_act_${randomUUID()}`;
+      const startedAt = Date.now();
 
-      const artifactId = `fal_edit_art_${randomUUID()}`;
-      const artifact: NormalizedArtifact = {
-        id: artifactId,
-        kind: "media",
-        mediaType: "image",
-        producedBy: run.editModel,
-        isDemoSample: false,
-        files: editedImages.map((img, idx) => ({
-          role: idx === 0 ? "primary" : `variant_${idx + 1}`,
-          url: img.url,
-          mimeType: img.mimeType,
-          urlExpiresAt: null,
-        })),
-      };
-      directEditArtifacts.set(artifactId, artifact);
-
-      const durationMs = Math.max(1, Date.now() - startedAt);
-      updateEditSnapshot(run, {
-        status: "completed",
-        phase: "finished",
-        outputText: `Edited image using ${run.editModel}.`,
-        operations: [
-          {
-            ...runningOp,
-            status: "completed",
-            artifactIds: [artifactId],
-            progress: {
-              completed: 2,
-              total: 2,
-              message: "Image edit ready",
-            },
-          },
-        ],
-        activities: [
-          {
-            ...runningActivity,
-            status: "completed",
-            durationMs,
-          },
-        ],
-        artifacts: [artifact],
-        finalArtifactIds: [artifactId],
+      const runningOp: NormalizedOperation = {
+        id: opId,
+        kind: "fal.image_edit",
+        name: run.editModel,
+        status: "in_progress",
+        artifactIds: [],
         error: null,
-        stopped: true,
-        terminal: true,
-      });
-    } catch (err) {
-      if (run.cancelled) return;
-      const mapped = mapSdkError(err);
-      logSafeAgentError(`Direct fal image edit (${run.editModel})`, mapped);
-      const durationMs = Math.max(1, Date.now() - startedAt);
+        progress: {
+          completed: 1,
+          total: 2,
+          message: `Editing image with ${run.editModel}`,
+        },
+      };
+
+      const runningActivity: NormalizedActivity = {
+        id: activityId,
+        kind: "tool",
+        label: `fal Image Edit · ${run.editModel}`,
+        status: "running",
+      };
 
       updateEditSnapshot(run, {
-        status: "failed",
-        phase: "finished",
-        outputText: "",
-        operations: [
-          {
-            ...runningOp,
-            status: "failed",
-            error: { code: mapped.code, message: mapped.message },
-            progress: {
-              completed: 1,
-              total: 2,
-              message: "Failed",
-            },
-          },
-        ],
-        activities: [
-          {
-            ...runningActivity,
-            status: "completed",
-            durationMs,
-          },
-        ],
-        error: { code: mapped.code, message: mapped.message },
-        stopped: true,
-        terminal: true,
+        status: "in_progress",
+        phase: "running",
+        outputText: `Editing image with ${run.editModel}...`,
+        operations: [runningOp],
+        activities: [runningActivity],
+        stopped: false,
+        terminal: false,
       });
+
+      let beforeSubmitPersisted = false;
+      let submitAttempted = false;
+
+      const persistBeforeSubmit = async () => {
+        if (beforeSubmitPersisted) return;
+        if (!isAuthorizedFalEditModel(run.editModel)) {
+          throw new HttpError(
+            403,
+            "FAL_MODEL_NOT_AUTHORIZED",
+            `Model "${run.editModel}" is not authorized for direct image editing.`,
+          );
+        }
+        beforeSubmitPersisted = true;
+        run.updatedAt = new Date().toISOString();
+        await run.hooks?.onBeforeSubmit?.(buildDirectEditMetadata(run));
+        submitAttempted = true;
+      };
+
+      const persistSubmitted = async (requestId: string) => {
+        if (!requestId || run.falRequestId === requestId) return;
+        run.falRequestId = requestId;
+        run.submissionState = "submitted";
+        const ts = new Date().toISOString();
+        run.submittedAt = run.submittedAt ?? ts;
+        run.updatedAt = ts;
+        await run.hooks?.onSubmitted?.(requestId, buildDirectEditMetadata(run));
+      };
+
+      try {
+        const subscribe = resolveSubscribeProvider();
+        await persistBeforeSubmit();
+        if (run.cancelled) {
+          run.submissionState = "cancelled";
+          run.updatedAt = new Date().toISOString();
+          await run.hooks?.onStateChange?.(buildDirectEditMetadata(run), run.snapshot);
+          return;
+        }
+        const result = await subscribe(run.editModel, {
+          input: buildDirectEditInput(run.editModel, run.prompt, run.imageUrls, run.aspectRatio),
+          abortSignal: run.abortController.signal,
+          logs: true,
+          onBeforeSubmit: persistBeforeSubmit,
+          onSubmitted: persistSubmitted,
+        });
+
+        if (result.requestId && !run.falRequestId) {
+          await persistSubmitted(result.requestId);
+        }
+
+        if (run.cancelled) {
+          await run.hooks?.onStateChange?.(buildDirectEditMetadata(run), run.snapshot);
+          return;
+        }
+
+        const editedImages = extractEditedImages(result.data);
+        if (editedImages.length === 0) {
+          throw new HttpError(
+            502,
+            "FAL_EMPTY_EDIT_OUTPUT",
+            `Model ${run.editModel} completed without returning an image URL.`,
+          );
+        }
+
+        const artifactId = `fal_edit_art_${randomUUID()}`;
+        const artifact: NormalizedArtifact = {
+          id: artifactId,
+          kind: "media",
+          mediaType: "image",
+          producedBy: run.editModel,
+          isDemoSample: false,
+          files: editedImages.map((img, idx) => ({
+            role: idx === 0 ? "primary" : `variant_${idx + 1}`,
+            url: img.url,
+            mimeType: img.mimeType,
+            urlExpiresAt: null,
+          })),
+        };
+        const storedAt = Date.now();
+        directEditArtifacts.set(artifactId, {
+          artifact,
+          conversationId: run.conversationId,
+          storedAt,
+        });
+        pruneDirectEditCaches(storedAt);
+
+        const durationMs = Math.max(1, Date.now() - startedAt);
+        run.submissionState = "completed";
+        run.updatedAt = new Date().toISOString();
+        run.lastErrorCode = undefined;
+        run.lastErrorMessage = undefined;
+        updateEditSnapshot(run, {
+          status: "completed",
+          phase: "finished",
+          outputText: `Edited image using ${run.editModel}.`,
+          operations: [
+            {
+              ...runningOp,
+              status: "completed",
+              artifactIds: [artifactId],
+              progress: {
+                completed: 2,
+                total: 2,
+                message: "Image edit ready",
+              },
+            },
+          ],
+          activities: [
+            {
+              ...runningActivity,
+              status: "completed",
+              durationMs,
+            },
+          ],
+          artifacts: [artifact],
+          finalArtifactIds: [artifactId],
+          error: null,
+          stopped: true,
+          terminal: true,
+        });
+        await run.hooks?.onStateChange?.(buildDirectEditMetadata(run), run.snapshot);
+      } catch (err) {
+        if (run.cancelled) {
+          if (submitAttempted && !run.falRequestId) {
+            run.submissionState = "submission_uncertain";
+            run.lastErrorCode = "FAL_SUBMISSION_UNCERTAIN";
+            run.lastErrorMessage = FAL_SUBMISSION_UNCERTAIN_MESSAGE;
+          }
+          run.updatedAt = new Date().toISOString();
+          await run.hooks?.onStateChange?.(buildDirectEditMetadata(run), run.snapshot);
+          return;
+        }
+        const mapped = mapSdkError(err);
+        const uncertain = isUncertainDirectEditError(
+          err,
+          mapped,
+          submitAttempted,
+          Boolean(run.falRequestId),
+        );
+        const errorCode = uncertain ? "FAL_SUBMISSION_UNCERTAIN" : mapped.code;
+        const errorMessage = uncertain ? FAL_SUBMISSION_UNCERTAIN_MESSAGE : mapped.message;
+        logSafeAgentError(`Direct fal image edit (${run.editModel})`, {
+          ...mapped,
+          code: errorCode,
+          message: errorMessage,
+        });
+        const durationMs = Math.max(1, Date.now() - startedAt);
+
+        // Preserve `submitted` + `falRequestId` if fal already accepted the job and polling failed later.
+        run.submissionState = run.falRequestId
+          ? "submitted"
+          : uncertain
+            ? "submission_uncertain"
+            : "failed";
+        run.lastErrorCode = errorCode;
+        run.lastErrorMessage = errorMessage;
+        run.updatedAt = new Date().toISOString();
+
+        updateEditSnapshot(run, {
+          status: "failed",
+          phase: "finished",
+          outputText: "",
+          operations: [
+            {
+              ...runningOp,
+              status: "failed",
+              error: { code: errorCode, message: errorMessage },
+              progress: {
+                completed: 1,
+                total: 2,
+                message: uncertain ? "Submission uncertain" : "Failed",
+              },
+            },
+          ],
+          activities: [
+            {
+              ...runningActivity,
+              status: "completed",
+              durationMs,
+            },
+          ],
+          error: { code: errorCode, message: errorMessage },
+          stopped: true,
+          terminal: true,
+        });
+        await run.hooks?.onStateChange?.(buildDirectEditMetadata(run), run.snapshot);
+      }
+    } finally {
+      run.executionInFlight = false;
     }
   }
 
@@ -834,6 +1216,13 @@ export function createFalAgentService(
     const imageUrls: string[] = [];
     for (const attachment of attachments) {
       if (attachment.falStorageUrl) {
+        if (!isAllowedArtifactMediaUrl(attachment.falStorageUrl)) {
+          throw new HttpError(
+            400,
+            "INVALID_ATTACHMENT",
+            "Cached attachment storage URL references a disallowed host or protocol.",
+          );
+        }
         imageUrls.push(attachment.falStorageUrl);
         continue;
       }
@@ -842,6 +1231,13 @@ export function createFalAgentService(
         const uploadFn = storageUploadProvider();
         const blobBytes = new Uint8Array(attachment.buffer);
         const uploadedUrl = await uploadFn(new Blob([blobBytes], { type: attachment.mimeType }));
+        if (typeof uploadedUrl !== "string" || !isAllowedArtifactMediaUrl(uploadedUrl)) {
+          throw new HttpError(
+            502,
+            "INVALID_MEDIA_URL",
+            "Media storage returned an invalid or disallowed upload URL.",
+          );
+        }
         attachment.onFalStorageUrl?.(uploadedUrl);
         imageUrls.push(uploadedUrl);
         continue;
@@ -850,7 +1246,7 @@ export function createFalAgentService(
       if (
         attachment.kind === "artifact" &&
         attachment.fileUrl &&
-        attachment.fileUrl.startsWith("https://") &&
+        isAllowedArtifactMediaUrl(attachment.fileUrl) &&
         !isUrlExpiredOrExpiring(attachment.urlExpiresAt)
       ) {
         imageUrls.push(attachment.fileUrl);
@@ -858,15 +1254,16 @@ export function createFalAgentService(
       }
 
       if (attachment.kind === "artifact" && attachment.artifactId) {
-        const cached = directEditArtifacts.get(attachment.artifactId);
+        const cached = directEditArtifacts.get(attachment.artifactId)?.artifact;
         const fileIdx = attachment.fileIndex ?? 0;
-        if (cached?.files[fileIdx]?.url) {
-          imageUrls.push(cached.files[fileIdx].url);
+        const cachedUrl = cached?.files[fileIdx]?.url;
+        if (cachedUrl && isAllowedArtifactMediaUrl(cachedUrl)) {
+          imageUrls.push(cachedUrl);
           continue;
         }
         const refreshed = await agent.artifacts.retrieve(attachment.artifactId, { signal });
         const refreshedUrl = refreshed.files?.[fileIdx]?.url;
-        if (!refreshedUrl || !refreshedUrl.startsWith("https://")) {
+        if (!refreshedUrl || !isAllowedArtifactMediaUrl(refreshedUrl)) {
           throw new HttpError(
             400,
             "INVALID_ATTACHMENT",
@@ -985,11 +1382,16 @@ export function createFalAgentService(
           aspectRatio: params.aspectRatio,
           imageUrls,
           approvalRequestId,
+          submissionState: "pending",
+          updatedAt: new Date().toISOString(),
+          hooks: params.directEditHooks,
           snapshot: initialSnapshot,
           cancelled: false,
+          executionInFlight: false,
           abortController: new AbortController(),
           listeners: new Set(),
         };
+        pruneDirectEditCaches();
         directEditRuns.set(responseId, run);
 
         if (params.reviewBeforeGenerating) {
@@ -1035,6 +1437,13 @@ export function createFalAgentService(
           }
 
           let mediaUrl = attachment.falStorageUrl;
+          if (mediaUrl && !isAllowedArtifactMediaUrl(mediaUrl)) {
+            throw new HttpError(
+              400,
+              "INVALID_ATTACHMENT",
+              "Cached attachment storage URL references a disallowed host or protocol.",
+            );
+          }
           if (!mediaUrl) {
             if (!attachment.buffer) {
               throw new HttpError(400, "INVALID_ATTACHMENT", "Attached file payload is unavailable.");
@@ -1043,6 +1452,13 @@ export function createFalAgentService(
             mediaUrl = await uploadFn(
               new Blob([new Uint8Array(attachment.buffer)], { type: attachment.mimeType }),
             );
+            if (typeof mediaUrl !== "string" || !isAllowedArtifactMediaUrl(mediaUrl)) {
+              throw new HttpError(
+                502,
+                "INVALID_MEDIA_URL",
+                "Media storage returned an invalid or disallowed upload URL.",
+              );
+            }
             attachment.onFalStorageUrl?.(mediaUrl);
           }
 
@@ -1210,30 +1626,88 @@ export function createFalAgentService(
       responseId: string,
       conversationId: string,
       input: { inputRequestId: string; answer: AnswerSubmissionInput },
-      answerOptions: { idempotencyKey?: string; signal?: AbortSignal } = {},
+      answerOptions: {
+        idempotencyKey?: string;
+        signal?: AbortSignal;
+        directEditHooks?: DirectEditPersistenceHooks;
+      } = {},
     ): Promise<NormalizedAgentSnapshot> {
       const directRun = directEditRuns.get(responseId);
       if (directRun) {
+        if (directRun.executionInFlight) {
+          throw new HttpError(
+            409,
+            "INPUT_REQUEST_NOT_PENDING",
+            "This image edit is already executing.",
+          );
+        }
         if (
-          input.answer.kind !== "approval" ||
-          input.inputRequestId !== directRun.approvalRequestId
+          directRun.submissionState === "submitting" ||
+          directRun.submissionState === "submitted" ||
+          directRun.submissionState === "submission_uncertain"
         ) {
-          throw new HttpError(400, "INVALID_INPUT_REQUEST", "Approval request was not found.");
+          throw new HttpError(
+            409,
+            "FAL_SUBMISSION_UNCERTAIN",
+            FAL_SUBMISSION_UNCERTAIN_MESSAGE,
+          );
         }
 
+        if (
+          directRun.cancelled ||
+          directRun.snapshot.terminal ||
+          directRun.snapshot.status === "completed" ||
+          directRun.snapshot.status === "failed" ||
+          directRun.snapshot.status === "cancelled" ||
+          directRun.submissionState !== "pending"
+        ) {
+          throw new HttpError(
+            409,
+            "INPUT_REQUEST_NOT_PENDING",
+            "This image edit approval request is no longer pending.",
+          );
+        }
+
+        const targetReq = directRun.snapshot.pendingInputs.find(
+          (req) => req.id === input.inputRequestId,
+        );
+        if (
+          input.inputRequestId !== directRun.approvalRequestId ||
+          !targetReq ||
+          targetReq.kind !== "approval" ||
+          targetReq.status !== "pending"
+        ) {
+          throw new HttpError(
+            409,
+            "INPUT_REQUEST_NOT_PENDING",
+            "Approval request was not found or is no longer pending.",
+          );
+        }
+
+        if (input.answer.kind !== "approval") {
+          throw new HttpError(400, "INVALID_ANSWER_KIND", "Expected approval decision.");
+        }
+
+        if (answerOptions.directEditHooks) {
+          directRun.hooks = answerOptions.directEditHooks;
+        }
+
+        const approvalDecision = input.answer.decision;
         const updatedInputs = directRun.snapshot.pendingInputs.map((req) =>
           req.id === input.inputRequestId
             ? {
                 ...req,
                 status:
-                  input.answer.kind === "approval" && input.answer.decision === "approve"
+                  approvalDecision === "approve"
                     ? ("answered" as const)
                     : ("rejected" as const),
               }
             : req,
         );
 
-        if (input.answer.decision === "reject") {
+        if (approvalDecision === "reject") {
+          directRun.submissionState = "cancelled";
+          directRun.updatedAt = new Date().toISOString();
           updateEditSnapshot(directRun, {
             status: "completed",
             phase: "finished",
@@ -1246,9 +1720,17 @@ export function createFalAgentService(
             stopped: true,
             terminal: true,
           });
+          await directRun.hooks?.onStateChange?.(
+            buildDirectEditMetadata(directRun),
+            directRun.snapshot,
+          );
           return directRun.snapshot;
         }
 
+        directRun.submissionState = "submitting";
+        const claimTs = new Date().toISOString();
+        directRun.claimedAt = directRun.claimedAt ?? claimTs;
+        directRun.updatedAt = claimTs;
         updateEditSnapshot(directRun, {
           status: "in_progress",
           phase: "running",
@@ -1285,6 +1767,15 @@ export function createFalAgentService(
       const directRun = directEditRuns.get(responseId);
       if (directRun) {
         directRun.cancelled = true;
+        directRun.finishedAt = directRun.finishedAt ?? Date.now();
+        if (directRun.submissionState === "pending") {
+          directRun.submissionState = "cancelled";
+        } else if (directRun.submissionState === "submitting" && !directRun.falRequestId) {
+          directRun.submissionState = "submission_uncertain";
+          directRun.lastErrorCode = "FAL_SUBMISSION_UNCERTAIN";
+          directRun.lastErrorMessage = FAL_SUBMISSION_UNCERTAIN_MESSAGE;
+        }
+        directRun.updatedAt = new Date().toISOString();
         directRun.abortController.abort();
         updateEditSnapshot(directRun, {
           status: "cancelled",
@@ -1315,7 +1806,7 @@ export function createFalAgentService(
     async retrieveArtifact(artifactId: string, signal?: AbortSignal): Promise<NormalizedArtifact> {
       const directArtifact = directEditArtifacts.get(artifactId);
       if (directArtifact) {
-        return directArtifact;
+        return directArtifact.artifact;
       }
       const agent = clientProvider();
       const artifact = await agent.artifacts.retrieve(artifactId, { signal });
@@ -1326,10 +1817,113 @@ export function createFalAgentService(
       for (const [responseId, run] of directEditRuns.entries()) {
         if (run.conversationId !== conversationId) continue;
         run.cancelled = true;
+        run.finishedAt = run.finishedAt ?? Date.now();
         run.abortController.abort();
         notifyEditListeners(run);
         directEditRuns.delete(responseId);
       }
+      for (const [artifactId, entry] of directEditArtifacts.entries()) {
+        if (entry.conversationId === conversationId) {
+          directEditArtifacts.delete(artifactId);
+        }
+      }
+    },
+
+    hasDirectEditRun(responseId: string): boolean {
+      const run = directEditRuns.get(responseId);
+      return Boolean(run && !run.cancelled && !run.snapshot.terminal);
+    },
+
+    getPendingDirectEdit(responseId: string): PendingDirectEditMetadata | undefined {
+      const run = directEditRuns.get(responseId);
+      if (
+        !run ||
+        run.cancelled ||
+        run.snapshot.terminal ||
+        run.executionInFlight ||
+        run.submissionState !== "pending"
+      ) {
+        return undefined;
+      }
+      if (
+        run.snapshot.pendingInputs.some(
+          (req) => req.kind === "approval" && req.status !== "pending",
+        )
+      ) {
+        return undefined;
+      }
+      return buildDirectEditMetadata(run);
+    },
+
+    getDirectEditMetadata(responseId: string): PendingDirectEditMetadata | undefined {
+      const run = directEditRuns.get(responseId);
+      if (!run) {
+        return undefined;
+      }
+      return buildDirectEditMetadata(run);
+    },
+
+    restoreDirectEditRun(
+      metadata: PendingDirectEditMetadata,
+      snapshot: NormalizedAgentSnapshot,
+    ): void {
+      if (directEditRuns.has(metadata.responseId)) {
+        return;
+      }
+      const submissionState = metadata.submissionState ?? "pending";
+      if (
+        submissionState === "submitting" ||
+        submissionState === "submitted" ||
+        submissionState === "submission_uncertain"
+      ) {
+        throw new HttpError(
+          409,
+          "FAL_SUBMISSION_UNCERTAIN",
+          FAL_SUBMISSION_UNCERTAIN_MESSAGE,
+        );
+      }
+      if (submissionState !== "pending" || snapshot.terminal) {
+        throw new HttpError(
+          409,
+          "INPUT_REQUEST_NOT_PENDING",
+          "This image edit approval request is no longer pending.",
+        );
+      }
+      const validatedModel = resolveAuthorizedFalEditModel(metadata.editModel);
+      const allValid =
+        metadata.imageUrls.length > 0 &&
+        metadata.imageUrls.every((u) => typeof u === "string" && isAllowedArtifactMediaUrl(u));
+      if (!allValid) {
+        throw new HttpError(
+          400,
+          "INVALID_ATTACHMENT",
+          "Restored image edit inputs are unavailable or reference a disallowed host. Please attach the image and retry.",
+        );
+      }
+      const validUrls = [...metadata.imageUrls];
+      pruneDirectEditCaches();
+      directEditRuns.set(metadata.responseId, {
+        responseId: metadata.responseId,
+        conversationId: metadata.conversationId,
+        falConversationId: metadata.falConversationId,
+        editModel: validatedModel,
+        prompt: metadata.prompt,
+        aspectRatio: metadata.aspectRatio,
+        imageUrls: validUrls,
+        approvalRequestId: metadata.approvalRequestId,
+        submissionState: "pending",
+        claimedAt: metadata.claimedAt,
+        submittedAt: metadata.submittedAt,
+        updatedAt: metadata.updatedAt ?? new Date().toISOString(),
+        falRequestId: metadata.falRequestId,
+        lastErrorCode: metadata.lastErrorCode,
+        lastErrorMessage: metadata.lastErrorMessage,
+        snapshot: structuredClone(snapshot),
+        cancelled: false,
+        executionInFlight: false,
+        abortController: new AbortController(),
+        listeners: new Set(),
+      });
     },
   };
 }

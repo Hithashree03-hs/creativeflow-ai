@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Menu, PlayCircle, Sparkles } from "lucide-react";
+import { LoginScreen } from "../components/LoginScreen";
 import { MessageList } from "../components/MessageList";
 import { PromptComposer } from "../components/PromptComposer";
 import { SettingsModal } from "../components/SettingsModal";
@@ -8,8 +9,80 @@ import { WelcomeScreen } from "../components/WelcomeScreen";
 import { useCreativeChat } from "../hooks/useCreativeChat";
 import type { AspectRatioPreference } from "../types/chat";
 
+type CreativeChatState = ReturnType<typeof useCreativeChat>;
+
+const LOGIN_PATH = "/login";
+
+function normalizePathname(pathname: string): string {
+  const trimmed = pathname.replace(/\/+$/, "");
+  return trimmed || "/";
+}
+
+function replaceLocationPath(targetPath: string): void {
+  if (typeof window === "undefined") return;
+  if (normalizePathname(window.location.pathname) === targetPath) return;
+  window.history.replaceState(null, "", targetPath);
+}
+
 export function StudioPage() {
+  const chat = useCreativeChat();
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== "undefined" ? normalizePathname(window.location.pathname) : "/",
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPathname(normalizePathname(window.location.pathname));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (chat.authStatus === "unauthenticated" && pathname !== LOGIN_PATH) {
+      replaceLocationPath(LOGIN_PATH);
+      setPathname(LOGIN_PATH);
+    } else if (chat.authStatus === "authenticated" && pathname === LOGIN_PATH) {
+      replaceLocationPath("/");
+      setPathname("/");
+    }
+  }, [chat.authStatus, pathname]);
+
+  const navigateToLogin = () => {
+    replaceLocationPath(LOGIN_PATH);
+    setPathname(LOGIN_PATH);
+  };
+
+  if (chat.authStatus === "checking") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-300">
+        <div className="flex items-center gap-2.5 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+          Verifying evaluator session...
+        </div>
+      </div>
+    );
+  }
+
+  if (chat.authStatus === "unauthenticated") {
+    return (
+      <LoginScreen
+        onLogin={chat.login}
+        isSubmitting={chat.isLoggingIn}
+        errorMessage={chat.authError}
+        onNavigateToLogin={navigateToLogin}
+      />
+    );
+  }
+
+  return <AuthenticatedStudio key={chat.currentUser?.id ?? "authenticated"} chat={chat} />;
+}
+
+function AuthenticatedStudio({ chat }: { chat: CreativeChatState }) {
   const {
+    currentUser,
+    usageStats,
+    logout,
     health,
     healthError,
     agentAuth,
@@ -52,7 +125,7 @@ export function StudioPage() {
     cancelGeneration,
     reconnectStream,
     retryTurn,
-  } = useCreativeChat();
+  } = chat;
 
   const [draftPrompt, setDraftPrompt] = useState("");
   const [composerAspectRatio, setComposerAspectRatio] = useState<"auto" | AspectRatioPreference>(
@@ -99,6 +172,8 @@ export function StudioPage() {
         activeCategory={activeCategory}
         executionMode={effectiveMode}
         cloudflareConfigured={Boolean(health?.cloudflareConfigured)}
+        currentUser={currentUser}
+        usageStats={usageStats}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         onNewConversation={(category) => startNewConversation(category)}
@@ -106,6 +181,7 @@ export function StudioPage() {
         onDeleteConversation={(id) => void removeConversation(id)}
         onSelectCategory={(category) => void selectCategory(category)}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        onLogout={() => void logout()}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -127,7 +203,7 @@ export function StudioPage() {
             </div>
           </div>
 
-          <div className="flex max-w-[68%] shrink-0 items-center gap-1.5 text-xs sm:max-w-none sm:gap-2">
+          <div className="flex max-w-[62%] shrink-0 items-center gap-1.5 text-xs sm:max-w-none sm:gap-2">
             {effectiveMode === "demo" ? (
               <>
                 <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200">
@@ -150,7 +226,7 @@ export function StudioPage() {
                       ? "Cloudflare Workers AI is text-to-image only. Switch provider to Auto or fal for image editing."
                       : undefined
                   }
-                  className={`inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
+                  className={`inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] sm:px-2.5 sm:py-1 ${
                     !health
                       ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
                       : usesCloudflareBadge
@@ -205,7 +281,7 @@ export function StudioPage() {
                   <button
                     type="button"
                     onClick={() => enterDemoMode(activeCategory)}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-500/25 sm:px-2.5 sm:py-1"
                   >
                     <PlayCircle className="h-3 w-3" />
                     Demo Mode
@@ -307,6 +383,7 @@ export function StudioPage() {
           isVideoCategory={isVideoCategory}
           attachments={pendingAttachments}
           isUploadingAttachment={isUploadingAttachment}
+          uploadLimits={health?.uploadLimits}
           onAttachFiles={(files) => void attachUploadedFiles(files)}
           onRemoveAttachment={removePendingAttachment}
           isStreaming={isStreaming}

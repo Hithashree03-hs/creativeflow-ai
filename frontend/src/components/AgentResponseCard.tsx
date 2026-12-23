@@ -46,6 +46,9 @@ export function AgentResponseCard({
   const hasPendingInput = Boolean(
     snapshot?.pendingInputs.some((req) => req.status === "pending"),
   );
+  const hasTerminalStreamError =
+    Boolean(message.clientError && message.clientError.code !== "CANCEL_FAILED") ||
+    snapshot?.status === "failed";
   const canRetryPrompt =
     !hasPendingInput && (Boolean(message.clientError?.retryPrompt) || snapshot?.status === "failed");
 
@@ -60,6 +63,7 @@ export function AgentResponseCard({
           snapshot={snapshot}
           isDemoConversation={isDemoConversation}
           isStreaming={Boolean(message.isStreaming)}
+          hasError={hasTerminalStreamError}
           isCancelling={Boolean(responseId && cancellingResponseId === responseId)}
           onCancel={responseId ? () => void onCancelResponse(responseId) : undefined}
           onReconnect={responseId ? () => void onReconnectResponse(responseId) : undefined}

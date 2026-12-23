@@ -14,6 +14,7 @@ interface GenerationStatusProps {
   snapshot?: NormalizedAgentSnapshot;
   isDemoConversation?: boolean;
   isStreaming: boolean;
+  hasError?: boolean;
   isCancelling: boolean;
   onCancel?: () => void;
   onReconnect?: () => void;
@@ -23,15 +24,26 @@ function StatusBadge({
   status,
   phase,
   isStreaming,
+  hasError,
   isDemo,
   isCloudflare,
 }: {
   status?: NormalizedAgentSnapshot["status"];
   phase?: NormalizedAgentSnapshot["phase"];
   isStreaming: boolean;
+  hasError?: boolean;
   isDemo?: boolean;
   isCloudflare?: boolean;
 }) {
+  if (hasError && status !== "cancelled" && status !== "completed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
+        <AlertCircle className="h-3 w-3" />
+        Failed
+      </span>
+    );
+  }
+
   if (!status && isStreaming) {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-medium text-violet-200">
@@ -115,6 +127,7 @@ export function GenerationStatus({
   snapshot,
   isDemoConversation,
   isStreaming,
+  hasError = false,
   isCancelling,
   onCancel,
   onReconnect,
@@ -130,10 +143,10 @@ export function GenerationStatus({
       snapshot?.operations.some((op) => op.kind === "fal.image_edit"),
   );
   const canCancel = Boolean(
-    snapshot && !snapshot.stopped && isStreaming && onCancel,
+    snapshot && !snapshot.stopped && isStreaming && !hasError && onCancel,
   );
   const canReconnect = Boolean(
-    snapshot && !snapshot.stopped && !isStreaming && onReconnect,
+    snapshot && !snapshot.stopped && !isStreaming && !hasError && onReconnect,
   );
 
   return (
@@ -144,6 +157,7 @@ export function GenerationStatus({
             status={snapshot?.status}
             phase={snapshot?.phase}
             isStreaming={isStreaming}
+            hasError={hasError}
             isDemo={isDemo}
             isCloudflare={isCloudflare}
           />
@@ -194,37 +208,43 @@ export function GenerationStatus({
 
       {snapshot && snapshot.operations.length > 0 ? (
         <div className="space-y-1.5 rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-          {snapshot.operations.map((op) => (
-            <div
-              key={op.id}
-              className="flex items-center justify-between gap-3 text-xs text-zinc-300"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                {op.status === "in_progress" || op.status === "queued" ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-violet-400" />
-                ) : op.status === "completed" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                ) : op.status === "failed" ? (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-                ) : (
-                  <Ban className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                )}
-                <span className="truncate font-medium">{op.name || op.kind}</span>
-              </div>
+          {snapshot.operations.map((op) => {
+            const displayStatus =
+              hasError && (op.status === "in_progress" || op.status === "queued")
+                ? "failed"
+                : op.status;
+            return (
+              <div
+                key={op.id}
+                className="flex items-center justify-between gap-3 text-xs text-zinc-300"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {displayStatus === "in_progress" || displayStatus === "queued" ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-violet-400" />
+                  ) : displayStatus === "completed" ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  ) : displayStatus === "failed" ? (
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  ) : (
+                    <Ban className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  )}
+                  <span className="truncate font-medium">{op.name || op.kind}</span>
+                </div>
 
-              <span className="shrink-0 text-[11px] text-zinc-400">
-                {op.progress?.message
-                  ? op.progress.message
-                  : op.progress && op.progress.total
-                    ? `${op.progress.completed}/${op.progress.total}`
-                    : op.status.replace("_", " ")}
-              </span>
-            </div>
-          ))}
+                <span className="shrink-0 text-[11px] text-zinc-400">
+                  {displayStatus === op.status && op.progress?.message
+                    ? op.progress.message
+                    : displayStatus === op.status && op.progress && op.progress.total
+                      ? `${op.progress.completed}/${op.progress.total}`
+                      : displayStatus.replace("_", " ")}
+                </span>
+              </div>
+            );
+          })}
         </div>
       ) : null}
 
-      {snapshot && snapshot.activities.length > 0 && !snapshot.terminal ? (
+      {snapshot && snapshot.activities.length > 0 && !snapshot.terminal && !hasError ? (
         <div className="flex flex-wrap gap-1.5">
           {snapshot.activities.slice(-3).map((activity) => (
             <span

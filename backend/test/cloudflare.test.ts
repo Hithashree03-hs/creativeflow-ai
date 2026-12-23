@@ -8,6 +8,7 @@ import {
   normalizeCloudflareAccountId,
   normalizeCloudflareApiToken,
 } from "../src/config/env.js";
+import { createAuthService } from "../src/services/authService.js";
 import {
   CLOUDFLARE_IMAGE_MODEL,
   createCloudflareImageService,
@@ -18,7 +19,8 @@ import {
   getFalAgentClientForKey,
   sanitizeErrorMessage,
 } from "../src/services/falAgent.js";
-import { InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { InMemoryAuthStore, InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { assertSignedInternalUrl, seedAndLoginTestEvaluator } from "./testHelpers.js";
 
 const VALID_PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
 const VALID_PNG_BASE64 = Buffer.from(VALID_PNG_BYTES).toString("base64");
@@ -52,9 +54,15 @@ async function withCloudflareServer(
     agentOverrides?: Partial<AgentClient>;
     missingFalKey?: boolean;
   },
-  run: (baseUrl: string, store: InMemoryConversationStore) => Promise<void>,
+  run: (
+    baseUrl: string,
+    store: InMemoryConversationStore,
+    user: { userId: string; headers: Record<string, string> },
+  ) => Promise<void>,
 ) {
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const agentService = options.missingFalKey
     ? createFalAgentService(() => getFalAgentClientForKey(undefined))
     : createFalAgentService(() => (options.agentOverrides ?? {}) as unknown as AgentClient);
@@ -68,9 +76,12 @@ async function withCloudflareServer(
 
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService,
     cloudflareService,
     demoAgentService: createDemoAgentService({ stepDelayMs: 5 }),
+    rateLimitConfig: { generationMax: 100, apiMax: 500 },
   });
 
   const server = app.listen(0, "127.0.0.1");
@@ -79,8 +90,10 @@ async function withCloudflareServer(
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    await run(baseUrl, store);
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
+    await run(baseUrl, store, user);
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 }
@@ -126,8 +139,15 @@ test("GET /api/health and /api/health/cloudflare report status safely without le
         });
       },
     },
-    async (baseUrl) => {
-      const healthRes = await fetch(`${baseUrl}/api/health`);
+    async (baseUrl, _store, user) => {
+      const publicHealthRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(publicHealthRes.status, 200);
+      const publicJson = (await publicHealthRes.json()) as Record<string, unknown>;
+      assert.equal(publicJson.status, "ok");
+      assert.equal("nodeVersion" in publicJson, false);
+      assert.equal("cloudflareAccountId" in publicJson, false);
+
+      const healthRes = await fetch(`${baseUrl}/api/health/status`, { headers: user.headers });
       assert.equal(healthRes.status, 200);
       const healthJson = (await healthRes.json()) as Record<string, unknown>;
       assert.equal(healthJson.cloudflareConfigured, true);
@@ -137,7 +157,12 @@ test("GET /api/health and /api/health/cloudflare report status safely without le
       assert.equal("CLOUDFLARE_ACCOUNT_ID" in healthJson, false);
       assert.equal("CLOUDFLARE_API_TOKEN" in healthJson, false);
 
-      const cfHealthRes = await fetch(`${baseUrl}/api/health/cloudflare`);
+      const unauthCf = await fetch(`${baseUrl}/api/health/cloudflare`);
+      assert.equal(unauthCf.status, 401);
+
+      const cfHealthRes = await fetch(`${baseUrl}/api/health/cloudflare`, {
+        headers: user.headers,
+      });
       assert.equal(cfHealthRes.status, 200);
       const cfHealthJson = (await cfHealthRes.json()) as {
         authenticated: boolean;
@@ -200,10 +225,10 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
         );
       },
     },
-    async (baseUrl, store) => {
+    async (baseUrl, store, user) => {
       const convRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "image", mode: "live" }),
       });
       assert.equal(convRes.status, 201);
@@ -216,7 +241,7 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
       // Turn 1: JPEG base64 response
       const msg1 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "A cyberpunk lizard in neon rain" }),
       });
       assert.equal(msg1.status, 200);
@@ -242,7 +267,7 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
           mediaType: string;
           producedBy: string;
           isDemoSample: boolean;
-          files: Array<{ url: string; mimeType: string }>;
+          files: Array<{ url: string; mimeType: string; downloadUrl?: string }>;
         }>;
       };
       assert.equal(doneSnap1.provider, "cloudflare");
@@ -252,7 +277,7 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
       assert.equal(doneSnap1.artifacts[0].producedBy, CLOUDFLARE_IMAGE_MODEL);
       assert.equal(doneSnap1.artifacts[0].isDemoSample, false);
       assert.equal(doneSnap1.artifacts[0].files[0].mimeType, "image/jpeg");
-      assert.equal(
+      assertSignedInternalUrl(
         doneSnap1.artifacts[0].files[0].url,
         `/api/media/assets/${conversation.id}/${doneSnap1.artifacts[0].id}/0`,
       );
@@ -271,7 +296,7 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
         steps: 4,
       });
 
-      // Preview endpoint returns image bytes with safe headers
+      // Signed preview endpoint returns image bytes with safe headers
       const previewRes = await fetch(`${baseUrl}${doneSnap1.artifacts[0].files[0].url}`);
       assert.equal(previewRes.status, 200);
       assert.equal(previewRes.headers.get("content-type"), "image/jpeg");
@@ -279,10 +304,10 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
       assert.equal(previewRes.headers.get("cross-origin-resource-policy"), "cross-origin");
       assert.deepEqual(new Uint8Array(await previewRes.arrayBuffer()), VALID_JPEG_BYTES);
 
-      // Download endpoint returns attachment with matching bytes and safe filename
-      const downloadRes = await fetch(
-        `${baseUrl}/api/media/download?conversationId=${conversation.id}&artifactId=${doneSnap1.artifacts[0].id}&fileIndex=0`,
-      );
+      // Signed download URL returns attachment with matching bytes and safe filename
+      const dlUrl = doneSnap1.artifacts[0].files[0].downloadUrl;
+      assert.ok(dlUrl);
+      const downloadRes = await fetch(`${baseUrl}${dlUrl}`);
       assert.equal(downloadRes.status, 200);
       assert.equal(downloadRes.headers.get("content-type"), "image/jpeg");
       assert.equal(downloadRes.headers.get("x-content-type-options"), "nosniff");
@@ -293,20 +318,22 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
       assert.deepEqual(new Uint8Array(await downloadRes.arrayBuffer()), VALID_JPEG_BYTES);
 
       // Cross-conversation download & preview are blocked
-      const otherConv = store.create({ categoryHint: "image", mode: "live" });
+      const otherConv = await store.create(user.userId, { categoryHint: "image", mode: "live" });
       const crossPreview = await fetch(
         `${baseUrl}/api/media/assets/${otherConv.id}/${doneSnap1.artifacts[0].id}/0`,
+        { headers: user.headers },
       );
       assert.equal(crossPreview.status, 404);
       const crossDownload = await fetch(
         `${baseUrl}/api/media/download?conversationId=${otherConv.id}&artifactId=${doneSnap1.artifacts[0].id}&fileIndex=0`,
+        { headers: user.headers },
       );
       assert.equal(crossDownload.status, 404);
 
       // Turn 2: PNG data URI payload detected as image/png
       const msg2 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Minimalist studio mug on travertine stone" }),
       });
       assert.equal(msg2.status, 200);
@@ -316,6 +343,7 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
 
       const dl2 = await fetch(
         `${baseUrl}/api/media/download?conversationId=${conversation.id}&artifactId=${doneSnap2.artifacts[0].id}&fileIndex=0`,
+        { headers: user.headers },
       );
       assert.equal(dl2.status, 200);
       assert.equal(dl2.headers.get("content-type"), "image/png");
@@ -324,6 +352,7 @@ test("Cloudflare Workers AI generates image artifacts over SSE with preview, dow
       // Deleting conversation releases stored binary assets
       const delRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
         method: "DELETE",
+        headers: user.headers,
       });
       assert.equal(delRes.status, 200);
       const deletedPreview = await fetch(`${baseUrl}${doneSnap1.artifacts[0].files[0].url}`);
@@ -344,11 +373,11 @@ test("Cloudflare validation, timeouts, single-attempt error handling, and no sil
         throw new Error("Should not call fetch when credentials are missing");
       },
     },
-    async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "image", mode: "live", provider: "cloudflare" });
+    async (baseUrl, store, user) => {
+      const conv = await store.create(user.userId, { categoryHint: "image", mode: "live", provider: "cloudflare" });
       const res = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Generate a mountain" }),
       });
       assert.equal(res.status, 503);
@@ -384,13 +413,13 @@ test("Cloudflare validation, timeouts, single-attempt error handling, and no sil
         );
       },
     },
-    async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "image", mode: "live", provider: "cloudflare" });
+    async (baseUrl, store, user) => {
+      const conv = await store.create(user.userId, { categoryHint: "image", mode: "live", provider: "cloudflare" });
 
       // Over 2048 chars rejected before fetch
       const tooLongRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "a".repeat(2049) }),
       });
       assert.equal(tooLongRes.status, 400);
@@ -401,7 +430,7 @@ test("Cloudflare validation, timeouts, single-attempt error handling, and no sil
       // 401 fails once without retry, does not expose token, and does not fall back to demo
       const authErrRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Cyberpunk street" }),
       });
       assert.equal(authErrRes.status, 200);
@@ -422,7 +451,7 @@ test("Cloudflare validation, timeouts, single-attempt error handling, and no sil
       // 429 rate/quota limit fails once without auto-retry
       const rateLimitRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Sunset lake" }),
       });
       assert.equal(rateLimitRes.status, 200);
@@ -453,11 +482,11 @@ test("Cloudflare validation, timeouts, single-attempt error handling, and no sil
         });
       },
     },
-    async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "image", mode: "live", provider: "cloudflare" });
+    async (baseUrl, store, user) => {
+      const conv = await store.create(user.userId, { categoryHint: "image", mode: "live", provider: "cloudflare" });
       const res = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Slow generation" }),
       });
       assert.equal(res.status, 200);
@@ -486,11 +515,11 @@ test("Cloudflare validation, timeouts, single-attempt error handling, and no sil
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
     },
-    async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "image", mode: "live", provider: "cloudflare" });
+    async (baseUrl, store, user) => {
+      const conv = await store.create(user.userId, { categoryHint: "image", mode: "live", provider: "cloudflare" });
       const res = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Broken output" }),
       });
       const frames = parseSseFrames(await res.text());
@@ -521,12 +550,12 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
         );
       },
     },
-    async (baseUrl, store) => {
+    async (baseUrl, store, user) => {
       // Video category request with Cloudflare configured still routes to fal and fails with 503 FAL_KEY_MISSING (not Cloudflare, not Demo)
-      const videoConv = store.create({ categoryHint: "video", mode: "live" });
+      const videoConv = await store.create(user.userId, { categoryHint: "video", mode: "live" });
       const videoRes = await fetch(`${baseUrl}/api/conversations/${videoConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Coastal cliffs at golden hour" }),
       });
       assert.equal(videoRes.status, 503);
@@ -535,10 +564,10 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
       assert.equal(cloudflareCalls, 0);
 
       // General conversation with explicit video prompt routes to fal, never Cloudflare
-      const generalConv = store.create({ categoryHint: "general", mode: "live" });
+      const generalConv = await store.create(user.userId, { categoryHint: "general", mode: "live" });
       const promptVideoRes = await fetch(`${baseUrl}/api/conversations/${generalConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Generate a 5-second coastal drone video" }),
       });
       assert.equal(promptVideoRes.status, 503);
@@ -547,7 +576,7 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
       // Explicit Demo Mode remains selectable and works independently
       const demoRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "image", mode: "demo" }),
       });
       assert.equal(demoRes.status, 201);
@@ -556,7 +585,7 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
       };
       const demoMsg = await fetch(`${baseUrl}/api/conversations/${demoConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Make a ceramic mug", askWhenAmbiguous: false }),
       });
       assert.equal(demoMsg.status, 200);
@@ -607,11 +636,11 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
         } as unknown as AgentClient["responses"],
       },
     },
-    async (baseUrl, store) => {
-      const falConv = store.create({ categoryHint: "image", mode: "live", provider: "fal" });
+    async (baseUrl, store, user) => {
+      const falConv = await store.create(user.userId, { categoryHint: "image", mode: "live", provider: "fal" });
       const res = await fetch(`${baseUrl}/api/conversations/${falConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Editorial watch photo" }),
       });
       assert.equal(res.status, 200);
@@ -624,7 +653,7 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
       // Switching back to provider="auto" on a "fal" conversation routes to Cloudflare
       const autoRes = await fetch(`${baseUrl}/api/conversations/${falConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Studio watch photo", provider: "auto" }),
       });
       assert.equal(autoRes.status, 200);
@@ -638,7 +667,7 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
 
       // Expired/evicted Cloudflare cf_art_ artifact fails cleanly with 410 ARTIFACT_EXPIRED
       const expiredCfArtifactId = "cf_art_evicted_999";
-      store.upsertArtifact(falConv.id, {
+      await store.upsertArtifact(falConv.id, user.userId, {
         id: expiredCfArtifactId,
         kind: "media",
         mediaType: "image",
@@ -655,7 +684,7 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
       });
       const expiredEditRes = await fetch(`${baseUrl}/api/conversations/${falConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Edit evicted Cloudflare image",
           attachments: [{ kind: "artifact", id: expiredCfArtifactId, fileIndex: 0 }],

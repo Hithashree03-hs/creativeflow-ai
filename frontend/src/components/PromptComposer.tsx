@@ -12,7 +12,21 @@ import type {
   FalModelCatalog,
   LiveProvider,
   MessageAttachment,
+  UploadLimits,
 } from "../types/chat";
+
+const DEFAULT_MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
+const DEFAULT_MAX_VIDEO_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+function formatLimitLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
+    return `${bytes / (1024 * 1024)} MiB`;
+  }
+  if (bytes >= 1024 && bytes % 1024 === 0) {
+    return `${bytes / 1024} KiB`;
+  }
+  return `${bytes} bytes`;
+}
 
 interface PromptComposerProps {
   value: string;
@@ -32,6 +46,7 @@ interface PromptComposerProps {
   isVideoCategory?: boolean;
   attachments?: MessageAttachment[];
   isUploadingAttachment?: boolean;
+  uploadLimits?: UploadLimits;
   onAttachFiles?: (files: FileList | File[]) => void;
   onRemoveAttachment?: (attachmentId: string, fileIndex?: number) => void;
   isStreaming: boolean;
@@ -68,6 +83,7 @@ export function PromptComposer({
   isVideoCategory = false,
   attachments = [],
   isUploadingAttachment = false,
+  uploadLimits,
   onAttachFiles,
   onRemoveAttachment,
   isStreaming,
@@ -88,6 +104,17 @@ export function PromptComposer({
 
   const catalog = resolveFalCatalog(falModelCatalog);
   const videoSupported = catalog.videoSupported;
+  const maxImageBytes = uploadLimits?.maxImageBytes ?? DEFAULT_MAX_IMAGE_UPLOAD_BYTES;
+  const maxVideoBytes = Math.max(0, uploadLimits?.maxVideoBytes ?? DEFAULT_MAX_VIDEO_UPLOAD_BYTES);
+  const imageLimitLabel = formatLimitLabel(maxImageBytes);
+  const videoUploadAccept =
+    maxVideoBytes > 0
+      ? "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+      : "image/png,image/jpeg,image/webp,image/gif";
+  const attachButtonTitle =
+    maxVideoBytes > 0
+      ? `Attach an image (up to ${imageLimitLabel}) or video (up to ${formatLimitLabel(maxVideoBytes)}; Video Studio V2 coming soon)`
+      : `Attach an image (up to ${imageLimitLabel}; video uploads disabled while Video Studio V2 is coming soon)`;
   const hasAttachments = attachments.length > 0;
   const hasVideoAttachment = attachments.some((att) => att.mediaType === "video");
   const isVideoLiveBlocked =
@@ -218,7 +245,9 @@ export function PromptComposer({
                     ? "Describe a new image for Cloudflare, or attach / click Edit Image on an image to edit via fal..."
                     : hasConversation
                       ? "Refine your creative direction or generate another image..."
-                      : "Describe an image you want to create (video coming in Version 2)..."
+                      : executionMode === "demo"
+                        ? "Describe an image or video sample to preview in Demo Mode..."
+                        : "Describe an image you want to create (video coming in Version 2)..."
             }
             className="max-h-44 w-full resize-none bg-transparent px-1 py-1 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
@@ -230,7 +259,7 @@ export function PromptComposer({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                    accept={videoUploadAccept}
                     multiple
                     aria-label="Upload reference image or video"
                     onChange={handleFileChange}
@@ -241,7 +270,7 @@ export function PromptComposer({
                     disabled={isStreaming || isUploadingAttachment || attachments.length >= 4}
                     onClick={() => fileInputRef.current?.click()}
                     aria-label="Attach image or video"
-                    title="Attach an image for editing"
+                    title={attachButtonTitle}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-violet-500/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isUploadingAttachment ? (
@@ -393,7 +422,7 @@ export function PromptComposer({
                 onClick={onSubmit}
                 disabled={isSubmitDisabled}
                 aria-label="Send prompt"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white shadow-sm transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-violet-600 px-3.5 text-xs font-medium text-white shadow-sm transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
               >
                 {isStreaming ? (
                   <>

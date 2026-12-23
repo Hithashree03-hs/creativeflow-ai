@@ -15,11 +15,13 @@ import {
   matchDemoAsset,
   type DemoAgentService,
 } from "../src/services/demoAgent.js";
+import { createAuthService, type AuthService } from "../src/services/authService.js";
 import {
   createFalAgentService,
   getFalAgentClientForKey,
 } from "../src/services/falAgent.js";
-import { InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { InMemoryAuthStore, InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { assertSignedInternalUrl, getUrlPath, seedAndLoginTestEvaluator } from "./testHelpers.js";
 
 function makeResponseView(overrides: Partial<AgentResponseView> & {
   id?: string;
@@ -83,23 +85,41 @@ function makeResponseView(overrides: Partial<AgentResponseView> & {
 async function withServer(
   agentOverrides: Partial<AgentClient> = {},
   fetchImpl?: typeof fetch,
-  run?: (baseUrl: string, store: InMemoryConversationStore) => Promise<void>,
+  run?: (
+    baseUrl: string,
+    store: InMemoryConversationStore,
+    user: { userId: string; username: string; token: string; headers: Record<string, string> },
+    ctx: { authStore: InMemoryAuthStore; authService: AuthService },
+  ) => Promise<void>,
   demoAgentService: DemoAgentService = createDemoAgentService({ stepDelayMs: 5 }),
 ) {
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const mockAgent = agentOverrides as unknown as AgentClient;
   const agentService = createFalAgentService(() => mockAgent);
-  const app = createApp({ store, agentService, demoAgentService, fetchImpl });
+  const app = createApp({
+    store,
+    authStore,
+    authService,
+    agentService,
+    demoAgentService,
+    fetchImpl,
+    rateLimitConfig: { generationMax: 200, uploadMax: 200, apiMax: 500 },
+    maxConcurrentLiveRunsPerUser: 5,
+  });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
     if (run) {
-      await run(baseUrl, store);
+      await run(baseUrl, store, user, { authStore, authService });
     }
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 }
@@ -122,9 +142,21 @@ function parseSseFrames(raw: string): Array<{ event: string; data: Record<string
   return frames;
 }
 
-test("GET /api/health returns service status and authorized fal model catalog without exposing credentials", async () => {
-  await withServer({}, undefined, async (baseUrl) => {
-    const res = await fetch(`${baseUrl}/api/health`);
+test("GET /api/health returns minimal public status and /api/health/status returns authorized fal catalog for authenticated evaluators", async () => {
+  await withServer({}, undefined, async (baseUrl, _store, user) => {
+    const pubRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(pubRes.status, 200);
+    const pubJson = (await pubRes.json()) as Record<string, unknown>;
+    assert.equal(pubJson.status, "ok");
+    assert.equal(pubJson.service, "creativeflow-backend");
+    assert.equal(pubJson.authRequired, true);
+    assert.equal("nodeVersion" in pubJson, false);
+    assert.equal("falKey" in pubJson, false);
+
+    const unauthStatus = await fetch(`${baseUrl}/api/health/status`);
+    assert.equal(unauthStatus.status, 401);
+
+    const res = await fetch(`${baseUrl}/api/health/status`, { headers: user.headers });
     assert.equal(res.status, 200);
     const json = (await res.json()) as {
       status: string;
@@ -171,24 +203,24 @@ test("POST /api/conversations validates input and manages conversation lifecycle
       } as unknown as AgentClient["conversations"],
     },
     undefined,
-    async (baseUrl) => {
+    async (baseUrl, _store, user) => {
       const invalid = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ title: "" }),
       });
       assert.equal(invalid.status, 400);
 
       const created = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ title: "Product Shoot", categoryHint: "image" }),
       });
       assert.equal(created.status, 201);
       const { conversation } = (await created.json()) as { conversation: { id: string; title: string } };
       assert.equal(conversation.title, "Product Shoot");
 
-      const listRes = await fetch(`${baseUrl}/api/conversations`);
+      const listRes = await fetch(`${baseUrl}/api/conversations`, { headers: user.headers });
       assert.equal(listRes.status, 200);
       const { conversations } = (await listRes.json()) as { conversations: Array<{ id: string }> };
       assert.equal(conversations.length, 1);
@@ -196,10 +228,13 @@ test("POST /api/conversations validates input and manages conversation lifecycle
 
       const delRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
         method: "DELETE",
+        headers: user.headers,
       });
       assert.equal(delRes.status, 200);
 
-      const missingRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`);
+      const missingRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
+        headers: user.headers,
+      });
       assert.equal(missingRes.status, 404);
     },
   );
@@ -207,25 +242,29 @@ test("POST /api/conversations validates input and manages conversation lifecycle
 
 test("Missing FAL_KEY fails safely with 503 FAL_KEY_MISSING", async () => {
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const missingKeyAgentService = createFalAgentService(() => getFalAgentClientForKey(undefined));
-  const app = createApp({ store, agentService: missingKeyAgentService });
+  const app = createApp({ store, authStore, authService, agentService: missingKeyAgentService });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const conv = store.create({ categoryHint: "image" });
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
+    const conv = await store.create(user.userId, { categoryHint: "image" });
 
     const msgRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: "Generate a ceramic mug" }),
     });
     assert.equal(msgRes.status, 503);
     const errJson = (await msgRes.json()) as { error: { code: string } };
     assert.equal(errJson.error.code, "FAL_KEY_MISSING");
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });
@@ -246,8 +285,8 @@ test("GET /api/health/agent distinguishes 403 AGENT preset vs 403 balance vs 200
       } as unknown as AgentClient["conversations"],
     },
     undefined,
-    async (baseUrl) => {
-      const okRes = await fetch(`${baseUrl}/api/health/agent`);
+    async (baseUrl, _store, user) => {
+      const okRes = await fetch(`${baseUrl}/api/health/agent`, { headers: user.headers });
       assert.equal(okRes.status, 200);
       const okJson = (await okRes.json()) as { authenticated: boolean };
       assert.equal(okJson.authenticated, true);
@@ -266,8 +305,8 @@ test("GET /api/health/agent distinguishes 403 AGENT preset vs 403 balance vs 200
       } as unknown as AgentClient["conversations"],
     },
     undefined,
-    async (baseUrl) => {
-      const res = await fetch(`${baseUrl}/api/health/agent`);
+    async (baseUrl, _store, user) => {
+      const res = await fetch(`${baseUrl}/api/health/agent`, { headers: user.headers });
       assert.equal(res.status, 403);
       const json = (await res.json()) as {
         authenticated: boolean;
@@ -291,8 +330,8 @@ test("GET /api/health/agent distinguishes 403 AGENT preset vs 403 balance vs 200
       } as unknown as AgentClient["conversations"],
     },
     undefined,
-    async (baseUrl) => {
-      const res = await fetch(`${baseUrl}/api/health/agent`);
+    async (baseUrl, _store, user) => {
+      const res = await fetch(`${baseUrl}/api/health/agent`, { headers: user.headers });
       assert.equal(res.status, 403);
       const json = (await res.json()) as {
         authenticated: boolean;
@@ -372,13 +411,13 @@ test("Message streaming emits SSE snapshots, preserves continuity, and maps SDK 
       } as unknown as AgentClient["responses"],
     },
     undefined,
-    async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "image" });
+    async (baseUrl, store, user) => {
+      const conv = await store.create(user.userId, { categoryHint: "image" });
 
       // Empty prompt validation
       const badRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "   " }),
       });
       assert.equal(badRes.status, 400);
@@ -386,7 +425,7 @@ test("Message streaming emits SSE snapshots, preserves continuity, and maps SDK 
       // Turn 1: initial generation
       const res1 = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Generate a blue ceramic mug", aspectRatio: "4:3" }),
       });
       assert.equal(res1.status, 200);
@@ -403,7 +442,7 @@ test("Message streaming emits SSE snapshots, preserves continuity, and maps SDK 
       // Turn 2: follow-up edit reuses same fal conversation ID
       const res2 = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Make the background warmer" }),
       });
       assert.equal(res2.status, 200);
@@ -416,7 +455,7 @@ test("Message streaming emits SSE snapshots, preserves continuity, and maps SDK 
       // Turn 3: SDK 401 maps safely to FAL_AUTH_INVALID
       const res3 = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Another edit" }),
       });
       assert.equal(res3.status, 401);
@@ -499,11 +538,11 @@ test("Clarification answers, approval decisions, and cancellation flow through S
       } as unknown as AgentClient["responses"],
     },
     undefined,
-    async (baseUrl, store) => {
-      const conv = store.create({ categoryHint: "image" });
+    async (baseUrl, store, user) => {
+      const conv = await store.create(user.userId, { categoryHint: "image" });
       const msgRes = await fetch(`${baseUrl}/api/conversations/${conv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Make a coastal studio photo", askWhenAmbiguous: true }),
       });
       assert.equal(msgRes.status, 200);
@@ -513,7 +552,7 @@ test("Clarification answers, approval decisions, and cancellation flow through S
       // Empty clarification answer rejected cleanly
       const badAnsRes = await fetch(`${baseUrl}/api/responses/resp_clarify/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: "req_clarify_1",
           answer: {
@@ -527,7 +566,7 @@ test("Clarification answers, approval decisions, and cancellation flow through S
       // Submit clarification answer
       const ansRes = await fetch(`${baseUrl}/api/responses/resp_clarify/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: "req_clarify_1",
           answer: {
@@ -546,7 +585,7 @@ test("Clarification answers, approval decisions, and cancellation flow through S
       // Submit approval decision
       const appRes = await fetch(`${baseUrl}/api/responses/resp_clarify/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: "req_approve_1",
           answer: { kind: "approval", decision: "approve" },
@@ -559,6 +598,7 @@ test("Clarification answers, approval decisions, and cancellation flow through S
       // Cancel response
       const cancelRes = await fetch(`${baseUrl}/api/responses/resp_clarify/cancel`, {
         method: "POST",
+        headers: user.headers,
       });
       assert.equal(cancelRes.status, 200);
       assert.equal(cancelledId, "resp_clarify");
@@ -599,11 +639,11 @@ test("GET /api/media/download validates session ownership, host safety, and down
           "Content-Length": String(validPngBytes.byteLength),
         },
       }),
-    async (baseUrl, store) => {
-      const convA = store.create({ categoryHint: "image" });
-      const convB = store.create({ categoryHint: "image" });
+    async (baseUrl, store, user) => {
+      const convA = await store.create(user.userId, { categoryHint: "image" });
+      const convB = await store.create(user.userId, { categoryHint: "image" });
 
-      store.upsertArtifact(convA.id, {
+      await store.upsertArtifact(convA.id, user.userId, {
         id: "art_valid",
         kind: "media",
         mediaType: "image",
@@ -617,7 +657,7 @@ test("GET /api/media/download validates session ownership, host safety, and down
         ],
       });
 
-      store.upsertArtifact(convA.id, {
+      await store.upsertArtifact(convA.id, user.userId, {
         id: "art_bad_host",
         kind: "media",
         mediaType: "image",
@@ -631,7 +671,7 @@ test("GET /api/media/download validates session ownership, host safety, and down
         ],
       });
 
-      store.upsertArtifact(convA.id, {
+      await store.upsertArtifact(convA.id, user.userId, {
         id: "art_userinfo_host",
         kind: "media",
         mediaType: "image",
@@ -645,7 +685,7 @@ test("GET /api/media/download validates session ownership, host safety, and down
         ],
       });
 
-      store.upsertArtifact(convA.id, {
+      await store.upsertArtifact(convA.id, user.userId, {
         id: "art_expired",
         kind: "media",
         mediaType: "image",
@@ -662,24 +702,28 @@ test("GET /api/media/download validates session ownership, host safety, and down
       // Cross-conversation access blocked
       const crossRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${convB.id}&artifactId=art_valid`,
+        { headers: user.headers },
       );
       assert.equal(crossRes.status, 404);
 
       // Unsafe host/protocol blocked
       const badHostRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${convA.id}&artifactId=art_bad_host`,
+        { headers: user.headers },
       );
       assert.equal(badHostRes.status, 403);
 
       // URLs embedding userinfo credentials blocked
       const userinfoRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${convA.id}&artifactId=art_userinfo_host`,
+        { headers: user.headers },
       );
       assert.equal(userinfoRes.status, 403);
 
       // Valid download succeeds with safe attachment headers
       const okRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${convA.id}&artifactId=art_valid`,
+        { headers: user.headers },
       );
       assert.equal(okRes.status, 200);
       assert.match(okRes.headers.get("content-disposition") ?? "", /^attachment; filename="creativeflow-art_valid\.png"$/);
@@ -690,6 +734,7 @@ test("GET /api/media/download validates session ownership, host safety, and down
       // Expired URL triggers artifact refresh before download
       const refreshedRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${convA.id}&artifactId=art_expired`,
+        { headers: user.headers },
       );
       assert.equal(refreshedRes.status, 200);
     },
@@ -712,9 +757,9 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       } as unknown as AgentClient["conversations"],
     },
     undefined,
-    async (baseUrl, store) => {
+    async (baseUrl, store, user, ctx) => {
       // Live health auth check stays honest (never fakes authentication)
-      const authRes = await fetch(`${baseUrl}/api/health/agent`);
+      const authRes = await fetch(`${baseUrl}/api/health/agent`, { headers: user.headers });
       assert.equal(authRes.status, 403);
       const authJson = (await authRes.json()) as {
         authenticated: boolean;
@@ -724,12 +769,14 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       assert.equal(authJson.error.code, "FAL_AGENT_PERMISSION_REQUIRED");
 
       // Default mode remains "live"
-      const defaultStoreConv = store.create({ categoryHint: "image" });
+      const defaultStoreConv = await store.create(user.userId, { categoryHint: "image" });
       assert.equal(defaultStoreConv.mode, "live");
 
       // Live mode fails safely without falling back to Demo Mode
       const missingKeyLive = createApp({
         store,
+        authStore: ctx.authStore,
+        authService: ctx.authService,
         agentService: createFalAgentService(() => getFalAgentClientForKey(undefined)),
         demoAgentService: createDemoAgentService({ stepDelayMs: 5 }),
       });
@@ -741,19 +788,20 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
           `http://127.0.0.1:${livePort}/api/conversations/${defaultStoreConv.id}/messages`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { ...user.headers, "Content-Type": "application/json" },
             body: JSON.stringify({ prompt: "Generate mug" }),
           },
         );
         assert.equal(liveMsgRes.status, 503);
       } finally {
+        (missingKeyLive.locals.dispose as (() => void) | undefined)?.();
         liveSrv.close();
       }
 
       // Explicit Demo conversation creation succeeds even while fal auth fails 403
       const createRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ title: "Demo Product Shoot", categoryHint: "image", mode: "demo" }),
       });
       assert.equal(createRes.status, 201);
@@ -766,7 +814,7 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       // Turn 1 underspecified prompt pauses at clarification
       const msg1Res = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Make a ceramic mug", askWhenAmbiguous: true }),
       });
       assert.equal(msg1Res.status, 200);
@@ -789,7 +837,7 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
         `${baseUrl}/api/responses/${clarifySnapshot.responseId}/answer`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...user.headers, "Content-Type": "application/json" },
           body: JSON.stringify({
             inputRequestId: clarifySnapshot.pendingInputs[0].id,
             answer: {
@@ -819,7 +867,7 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       // Approve plan -> streams progress and completes with Demo Sample JPEG artifact
       const approveRes = await fetch(`${baseUrl}/api/responses/${planSnapshot.responseId}/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: planSnapshot.pendingInputs[0].id,
           answer: { kind: "approval", decision: "approve" },
@@ -838,16 +886,16 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
           mediaType: string;
           isDemoSample: boolean;
           producedBy: string;
-          files: Array<{ url: string; mimeType: string }>;
+          files: Array<{ url: string; mimeType: string; downloadUrl?: string }>;
         }>;
       };
       assert.equal(doneSnapshot.status, "completed");
       assert.equal(doneSnapshot.isDemo, true);
       assert.equal(doneSnapshot.artifacts[0].isDemoSample, true);
       assert.equal(doneSnapshot.artifacts[0].mediaType, "image");
-      assert.equal(doneSnapshot.artifacts[0].files[0].url, "/api/demo/assets/studio-mug");
+      assertSignedInternalUrl(doneSnapshot.artifacts[0].files[0].url, "/api/demo/assets/studio-mug");
 
-      // Preview endpoint serves JPEG cleanly with cross-origin headers & blocks traversal
+      // Signed preview endpoint serves JPEG cleanly with cross-origin headers & blocks traversal
       const previewRes = await fetch(`${baseUrl}${doneSnapshot.artifacts[0].files[0].url}`);
       assert.equal(previewRes.status, 200);
       assert.equal(previewRes.headers.get("content-type"), "image/jpeg");
@@ -856,14 +904,19 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       assert.equal(previewBytes[0], 0xff);
       assert.equal(previewBytes[1], 0xd8);
 
-      const badAssetRes = await fetch(`${baseUrl}/api/demo/assets/..%2Fpackage.json`);
+      const badAssetRes = await fetch(`${baseUrl}/api/demo/assets/..%2Fpackage.json`, {
+        headers: user.headers,
+      });
       assert.equal(badAssetRes.status, 404);
-      const missingAssetRes = await fetch(`${baseUrl}/api/demo/assets/arbitrary-file`);
+      const missingAssetRes = await fetch(`${baseUrl}/api/demo/assets/arbitrary-file`, {
+        headers: user.headers,
+      });
       assert.equal(missingAssetRes.status, 404);
 
       // Media download enforces ownership and downloads allowlisted Demo Sample
       const dlRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${conversation.id}&artifactId=${doneSnapshot.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(dlRes.status, 200);
       assert.match(
@@ -872,14 +925,15 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       );
       assert.equal(dlRes.headers.get("x-content-type-options"), "nosniff");
 
-      const otherConv = store.create({ categoryHint: "image", mode: "demo" });
+      const otherConv = await store.create(user.userId, { categoryHint: "image", mode: "demo" });
       const crossDlRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${otherConv.id}&artifactId=${doneSnapshot.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(crossDlRes.status, 404);
 
       // Tampered artifact on demo conversation is rejected cleanly
-      store.upsertArtifact(otherConv.id, {
+      await store.upsertArtifact(otherConv.id, user.userId, {
         id: "tampered_art",
         kind: "media",
         mediaType: "image",
@@ -887,13 +941,14 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
       });
       const tamperedRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${otherConv.id}&artifactId=tampered_art`,
+        { headers: user.headers },
       );
       assert.equal(tamperedRes.status, 403);
 
       // Turn 2 refinement updates to warm variant in same conversation
       const turn2Res = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Make the ceramic mug glow with warm golden hour sunset lighting",
         }),
@@ -905,7 +960,10 @@ test("Explicit Demo Mode runs full clarification, plan approval, image refinemen
         artifacts: Array<{ files: Array<{ url: string }> }>;
       };
       assert.equal(turn2Done.status, "completed");
-      assert.equal(turn2Done.artifacts[0].files[0].url, "/api/demo/assets/studio-mug-warm");
+      assertSignedInternalUrl(
+        turn2Done.artifacts[0].files[0].url,
+        "/api/demo/assets/studio-mug-warm",
+      );
     },
   );
 });
@@ -914,10 +972,10 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
   await withServer(
     {},
     undefined,
-    async (baseUrl) => {
+    async (baseUrl, _store, user) => {
       const convRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
       });
       assert.equal(convRes.status, 201);
@@ -926,7 +984,7 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
       // Detailed video prompt skips clarification and presents plan approval
       const vid1Res = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Generate a 5-second cinematic aerial video over misty emerald sea cliffs at golden hour sunset",
         }),
@@ -942,7 +1000,7 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
       // Rejecting plan ends cleanly without getting stuck
       const rejectRes = await fetch(`${baseUrl}/api/responses/${vid1Plan.responseId}/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: vid1Plan.pendingInputs[0].id,
           answer: { kind: "approval", decision: "reject" },
@@ -962,7 +1020,7 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
       // User revises prompt in same conversation and gets fresh plan -> approves -> MP4 sample
       const vid2Res = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Revise to slow coastal aerial drone video with golden hour sunbeams",
         }),
@@ -975,7 +1033,7 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
 
       const vidApproveRes = await fetch(`${baseUrl}/api/responses/${vid2Plan.responseId}/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: vid2Plan.pendingInputs[0].id,
           answer: { kind: "approval", decision: "approve" },
@@ -989,10 +1047,10 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
       assert.equal(vidDone.status, "completed");
       assert.equal(vidDone.artifacts[0].mediaType, "video");
       assert.equal(vidDone.artifacts[0].files[0].mimeType, "video/mp4");
-      assert.equal(vidDone.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(vidDone.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
 
-      // Streamable & downloadable MP4 asset
-      const mp4Preview = await fetch(`${baseUrl}/api/demo/assets/coastal-video`, {
+      // Streamable & downloadable MP4 asset via signed URL
+      const mp4Preview = await fetch(`${baseUrl}${vidDone.artifacts[0].files[0].url}`, {
         headers: { Range: "bytes=0-1023" },
       });
       assert.equal(mp4Preview.status, 206);
@@ -1000,6 +1058,7 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
 
       const mp4Download = await fetch(
         `${baseUrl}/api/media/download?conversationId=${conversation.id}&artifactId=${vidDone.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(mp4Download.status, 200);
       assert.equal(mp4Download.headers.get("content-type"), "video/mp4");
@@ -1007,14 +1066,14 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
       // Cancellation & reconnect / refresh sync recovery test (slow timer)
       const slowConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "image", mode: "demo" }),
       });
       const slowConv = ((await slowConvRes.json()) as { conversation: { id: string } }).conversation;
 
       const slowMsg = await fetch(`${baseUrl}/api/conversations/${slowConv.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Minimalist studio mug on warm travertine stone with soft morning shadows",
         }),
@@ -1027,6 +1086,7 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
 
       const cancelRes = await fetch(`${baseUrl}/api/responses/${slowPlan.responseId}/cancel`, {
         method: "POST",
+        headers: user.headers,
       });
       assert.equal(cancelRes.status, 200);
       const cancelJson = (await cancelRes.json()) as { snapshot: { status: string; terminal: boolean } };
@@ -1034,13 +1094,17 @@ test("Demo Mode handles plan rejection, revised video workflow, cancellation, re
       assert.equal(cancelJson.snapshot.terminal, true);
 
       // Reconnect stream replays terminal snapshot cleanly
-      const reconnectRes = await fetch(`${baseUrl}/api/responses/${slowPlan.responseId}/stream`);
+      const reconnectRes = await fetch(`${baseUrl}/api/responses/${slowPlan.responseId}/stream`, {
+        headers: user.headers,
+      });
       assert.equal(reconnectRes.status, 200);
       const reconnectFrames = parseSseFrames(await reconnectRes.text());
       assert.equal(reconnectFrames[reconnectFrames.length - 1].event, "done");
 
       // Refresh sync works cleanly in Demo Mode even without FAL_KEY
-      const syncRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}?sync=true`);
+      const syncRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}?sync=true`, {
+        headers: user.headers,
+      });
       assert.equal(syncRes.status, 200);
       const syncJson = (await syncRes.json()) as {
         conversation: { mode: string; messages: Array<unknown> };
@@ -1056,7 +1120,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
   await withServer(
     {},
     undefined,
-    async (baseUrl, store) => {
+    async (baseUrl, store, user) => {
       async function runDemoPromptToArtifact(
         conversationId: string,
         prompt: string,
@@ -1064,7 +1128,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
       ) {
         const msgRes = await fetch(`${baseUrl}/api/conversations/${conversationId}/messages`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...user.headers, "Content-Type": "application/json" },
           body: JSON.stringify({
             prompt,
             askWhenAmbiguous: options.askWhenAmbiguous ?? false,
@@ -1090,7 +1154,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
           assert.equal(snapshot.pendingInputs[0]?.kind, "approval");
           const approveRes = await fetch(`${baseUrl}/api/responses/${snapshot.responseId}/answer`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { ...user.headers, "Content-Type": "application/json" },
             body: JSON.stringify({
               inputRequestId: snapshot.pendingInputs[0].id,
               answer: { kind: "approval", decision: "approve" },
@@ -1109,7 +1173,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
       // 1. Football prompt selects football sample consistently across plan, preview, and download
       const footballConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
       });
       assert.equal(footballConvRes.status, 201);
@@ -1125,7 +1189,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
       assert.equal(footballSnap.artifacts[0].mediaType, "video");
       assert.equal(footballSnap.artifacts[0].isDemoSample, true);
       assert.equal(footballSnap.artifacts[0].files[0].mimeType, "video/mp4");
-      assert.equal(footballSnap.artifacts[0].files[0].url, "/api/demo/assets/football-video");
+      assertSignedInternalUrl(footballSnap.artifacts[0].files[0].url, "/api/demo/assets/football-video");
 
       const footballPreview = await fetch(`${baseUrl}${footballSnap.artifacts[0].files[0].url}`);
       assert.equal(footballPreview.status, 200);
@@ -1141,6 +1205,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
 
       const footballDownload = await fetch(
         `${baseUrl}/api/media/download?conversationId=${footballConv.id}&artifactId=${footballSnap.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(footballDownload.status, 200);
       assert.equal(footballDownload.headers.get("content-type"), "video/mp4");
@@ -1157,14 +1222,14 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         footballConv.id,
         "Make the camera motion slower with dramatic lighting",
       );
-      assert.equal(followUpFootball.artifacts[0].files[0].url, "/api/demo/assets/football-video");
+      assertSignedInternalUrl(followUpFootball.artifacts[0].files[0].url, "/api/demo/assets/football-video");
 
       // Explicit switch to coastal prompt in the same conversation switches to coastal sample
       const switchedCoastal = await runDemoPromptToArtifact(
         footballConv.id,
         "Now show a coastal ocean drone video over cliffs",
       );
-      assert.equal(switchedCoastal.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(switchedCoastal.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
 
       // 2. Soccer prompt and drone-over-football prompt both select football sample
       for (const prompt of [
@@ -1173,18 +1238,18 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
       ]) {
         const convRes = await fetch(`${baseUrl}/api/conversations`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...user.headers, "Content-Type": "application/json" },
           body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
         });
         const conv = ((await convRes.json()) as { conversation: { id: string } }).conversation;
         const snap = await runDemoPromptToArtifact(conv.id, prompt, { expectPlanApproval: true });
-        assert.equal(snap.artifacts[0].files[0].url, "/api/demo/assets/football-video");
+        assertSignedInternalUrl(snap.artifacts[0].files[0].url, "/api/demo/assets/football-video");
       }
 
       // 3. Coastal/ocean/drone prompts continue returning demo-coastal.mp4 with matching download
       const coastalConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
       });
       const coastalConv = ((await coastalConvRes.json()) as { conversation: { id: string } })
@@ -1194,7 +1259,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         "Ocean waves crashing against sea cliffs",
         { expectPlanApproval: true },
       );
-      assert.equal(coastalSnap.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(coastalSnap.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
 
       const coastalPreview = await fetch(`${baseUrl}${coastalSnap.artifacts[0].files[0].url}`);
       assert.equal(coastalPreview.status, 200);
@@ -1203,6 +1268,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
 
       const coastalDownload = await fetch(
         `${baseUrl}/api/media/download?conversationId=${coastalConv.id}&artifactId=${coastalSnap.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(coastalDownload.status, 200);
       assert.match(
@@ -1214,7 +1280,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
       // Drone-only prompt returns coastal sample
       const droneConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
       });
       const droneConv = ((await droneConvRes.json()) as { conversation: { id: string } }).conversation;
@@ -1223,12 +1289,12 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         "Drone shot gliding through morning mist",
         { expectPlanApproval: true },
       );
-      assert.equal(droneSnap.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(droneSnap.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
 
       // 4. Sensible defaults for unrelated video and non-video prompts
       const unrelatedVidConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
       });
       const unrelatedVidConv = ((await unrelatedVidConvRes.json()) as {
@@ -1239,11 +1305,11 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         "Create a smooth looping macro video of translucent glass spheres",
         { expectPlanApproval: true },
       );
-      assert.equal(unrelatedVidSnap.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(unrelatedVidSnap.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
 
       const unrelatedImgConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "general", mode: "demo" }),
       });
       const unrelatedImgConv = ((await unrelatedImgConvRes.json()) as {
@@ -1254,25 +1320,30 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         "Minimalist ceramic bowl on slate table",
         { expectPlanApproval: true },
       );
-      assert.equal(unrelatedImgSnap.artifacts[0].files[0].url, "/api/demo/assets/studio-mug");
+      assertSignedInternalUrl(unrelatedImgSnap.artifacts[0].files[0].url, "/api/demo/assets/studio-mug");
 
       // 5. Existing allowlist and security checks remain enforced
       assert.equal(getDemoAssetByKey("football-video")?.filename, "demo-football.mp4");
       assert.equal(getDemoAssetByKey("../demo-football.mp4"), undefined);
       assert.equal(getDemoAssetByKey("demo-football.mp4"), undefined);
 
-      const badKeyRes = await fetch(`${baseUrl}/api/demo/assets/demo-football.mp4`);
+      const badKeyRes = await fetch(`${baseUrl}/api/demo/assets/demo-football.mp4`, {
+        headers: user.headers,
+      });
       assert.equal(badKeyRes.status, 404);
 
-      const traversalRes = await fetch(`${baseUrl}/api/demo/assets/..%2Fassets%2Fdemo-football.mp4`);
+      const traversalRes = await fetch(`${baseUrl}/api/demo/assets/..%2Fassets%2Fdemo-football.mp4`, {
+        headers: user.headers,
+      });
       assert.equal(traversalRes.status, 404);
 
       const crossConvRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${coastalConv.id}&artifactId=${footballSnap.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(crossConvRes.status, 404);
 
-      store.upsertArtifact(coastalConv.id, {
+      await store.upsertArtifact(coastalConv.id, user.userId, {
         id: "tampered_football_art",
         kind: "media",
         mediaType: "video",
@@ -1287,13 +1358,14 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
       });
       const unmappedRes = await fetch(
         `${baseUrl}/api/media/download?conversationId=${coastalConv.id}&artifactId=tampered_football_art`,
+        { headers: user.headers },
       );
       assert.equal(unmappedRes.status, 403);
 
       // 6. Underspecified football prompt offers football clarification options before resolving to football sample
       const clarifyFootballConvRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "video", mode: "demo" }),
       });
       const clarifyFootballConv = ((await clarifyFootballConvRes.json()) as {
@@ -1303,7 +1375,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         `${baseUrl}/api/conversations/${clarifyFootballConv.id}/messages`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...user.headers, "Content-Type": "application/json" },
           body: JSON.stringify({ prompt: "Make a football video", askWhenAmbiguous: true }),
         },
       );
@@ -1327,7 +1399,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         `${baseUrl}/api/responses/${clarifySnap.responseId}/answer`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...user.headers, "Content-Type": "application/json" },
           body: JSON.stringify({
             inputRequestId: clarifySnap.pendingInputs[0].id,
             answer: {
@@ -1356,7 +1428,7 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         `${baseUrl}/api/responses/${clarifyPlanSnap.responseId}/answer`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...user.headers, "Content-Type": "application/json" },
           body: JSON.stringify({
             inputRequestId: clarifyPlanSnap.pendingInputs[0].id,
             answer: { kind: "approval", decision: "approve" },
@@ -1371,7 +1443,10 @@ test("Demo Mode selects football sample for football/soccer prompts, coastal sam
         artifacts: Array<{ files: Array<{ url: string }> }>;
       };
       assert.equal(clarifyDoneSnap.status, "completed");
-      assert.equal(clarifyDoneSnap.artifacts[0].files[0].url, "/api/demo/assets/football-video");
+      assertSignedInternalUrl(
+        clarifyDoneSnap.artifacts[0].files[0].url,
+        "/api/demo/assets/football-video",
+      );
     },
     createDemoAgentService({ stepDelayMs: 5 }),
   );
@@ -1393,19 +1468,19 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
     },
     {
       prompt: "A golden retriever running through a park.",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
     {
       prompt: "A chef preparing food in a restaurant.",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
     {
       prompt: "A spaceship travelling through space.",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
@@ -1429,7 +1504,7 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
     },
     {
       prompt: "An underwater coral reef.",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
@@ -1460,19 +1535,19 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
     },
     {
       prompt: "A labrador puppy sprinting across a green lawn",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
     {
       prompt: "An interstellar starship flying past a glowing nebula",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
     {
       prompt: "A medieval clockwork owl perched on a crystal spire",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
@@ -1491,7 +1566,7 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
     },
     {
       prompt: "A still image of coastal sea cliffs",
-      expectedKey: "studio-mug",
+      expectedKey: "neutral-placeholder",
       expectedMediaType: "image",
       expectedGenericFallback: true,
     },
@@ -1522,10 +1597,10 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
   await withServer(
     {},
     undefined,
-    async (baseUrl) => {
+    async (baseUrl, _store, user) => {
       const convRes = await fetch(`${baseUrl}/api/conversations`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ categoryHint: "general", mode: "demo" }),
       });
       assert.equal(convRes.status, 201);
@@ -1534,7 +1609,7 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       // Turn 1: Prompt with no suitable asset -> honest generic clarification & fallback
       const msg1 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "A golden retriever running through a park.",
           askWhenAmbiguous: true,
@@ -1552,12 +1627,12 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
         }>;
       };
       assert.equal(clarify1.pendingInputs[0]?.kind, "clarification");
-      assert.match(clarify1.pendingInputs[0]?.prompt ?? "", /generic placeholder sample/i);
+      assert.match(clarify1.pendingInputs[0]?.prompt ?? "", /neutral placeholder/i);
 
       // Select generic motion video placeholder during clarification
       const ans1 = await fetch(`${baseUrl}/api/responses/${clarify1.responseId}/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: clarify1.pendingInputs[0].id,
           answer: {
@@ -1582,7 +1657,7 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
 
       const approve1 = await fetch(`${baseUrl}/api/responses/${planSnap1.responseId}/answer`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           inputRequestId: planSnap1.pendingInputs[0].id,
           answer: { kind: "approval", decision: "approve" },
@@ -1603,7 +1678,7 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       assert.equal(done1.status, "completed");
       assert.equal(done1.artifacts[0].isDemoSample, true);
       assert.equal(done1.artifacts[0].mediaType, "video");
-      assert.equal(done1.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(done1.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
       assert.match(done1.artifacts[0].producedBy, /^Generic Demo Sample \(No prompt match\)/);
       assert.match(done1.outputText, /No locally bundled Demo Sample matches/i);
       assert.match(done1.outputText, /not newly generated via fal\.ai/i);
@@ -1611,18 +1686,18 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       // Turn 2: Switch subject completely to football match -> selects football-video
       const msg2 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "A football match.", askWhenAmbiguous: false }),
       });
       const frames2 = parseSseFrames(await msg2.text());
       const snap2 = frames2[frames2.length - 1].data.snapshot as typeof done1;
-      assert.equal(snap2.artifacts[0].files[0].url, "/api/demo/assets/football-video");
+      assertSignedInternalUrl(snap2.artifacts[0].files[0].url, "/api/demo/assets/football-video");
       assert.equal(snap2.artifacts[0].mediaType, "video");
 
       // Turn 3: Switch subject & media type to fashion model on runway -> selects cyberpunk-portrait (image!)
       const msg3 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "A fashion model walking on a runway.",
           askWhenAmbiguous: false,
@@ -1630,13 +1705,13 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       });
       const frames3 = parseSseFrames(await msg3.text());
       const snap3 = frames3[frames3.length - 1].data.snapshot as typeof done1;
-      assert.equal(snap3.artifacts[0].files[0].url, "/api/demo/assets/cyberpunk-portrait");
+      assertSignedInternalUrl(snap3.artifacts[0].files[0].url, "/api/demo/assets/cyberpunk-portrait");
       assert.equal(snap3.artifacts[0].mediaType, "image");
 
       // Turn 4: Switch from image to video on a completely unsupported domain -> honest generic video fallback
       const msg4 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "An abstract colourful animation.",
           askWhenAmbiguous: false,
@@ -1644,12 +1719,14 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       });
       const frames4 = parseSseFrames(await msg4.text());
       const snap4 = frames4[frames4.length - 1].data.snapshot as typeof done1;
-      assert.equal(snap4.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(snap4.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
       assert.equal(snap4.artifacts[0].mediaType, "video");
       assert.match(snap4.artifacts[0].producedBy, /^Generic Demo Sample \(No prompt match\)/);
 
       // Verify preview, conversation history, and download consistency for both matched & fallback artifacts
-      const historyRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`);
+      const historyRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
+        headers: user.headers,
+      });
       assert.equal(historyRes.status, 200);
       const historyJson = (await historyRes.json()) as {
         conversation: {
@@ -1661,14 +1738,15 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       const assistantSnapshots = historyJson.conversation.messages
         .filter((m) => m.role === "assistant" && m.snapshot)
         .map((m) => m.snapshot!);
-      assert.equal(assistantSnapshots[1].artifacts[0].files[0].url, "/api/demo/assets/football-video");
-      assert.equal(assistantSnapshots[2].artifacts[0].files[0].url, "/api/demo/assets/cyberpunk-portrait");
-      assert.equal(assistantSnapshots[3].artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assert.equal(getUrlPath(assistantSnapshots[1].artifacts[0].files[0].url), "/api/demo/assets/football-video");
+      assert.equal(getUrlPath(assistantSnapshots[2].artifacts[0].files[0].url), "/api/demo/assets/cyberpunk-portrait");
+      assert.equal(getUrlPath(assistantSnapshots[3].artifacts[0].files[0].url), "/api/demo/assets/coastal-video");
 
       const portraitPreview = await fetch(`${baseUrl}${snap3.artifacts[0].files[0].url}`);
       assert.equal(portraitPreview.status, 200);
       const portraitDownload = await fetch(
         `${baseUrl}/api/media/download?conversationId=${conversation.id}&artifactId=${snap3.artifacts[0].id}`,
+        { headers: user.headers },
       );
       assert.equal(portraitDownload.status, 200);
       assert.match(
@@ -1683,26 +1761,26 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       // Turn 5 -> Turn 6 -> Turn 7: mug lighting follow-up and image-to-video format switch
       const msg5 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Make a ceramic coffee mug", askWhenAmbiguous: false }),
       });
       const snap5 = (parseSseFrames(await msg5.text()).at(-1)?.data.snapshot ?? {}) as typeof done1;
-      assert.equal(snap5.artifacts[0].files[0].url, "/api/demo/assets/studio-mug");
+      assertSignedInternalUrl(snap5.artifacts[0].files[0].url, "/api/demo/assets/studio-mug");
 
       const msg6 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Make the lighting warmer with golden sunset glow",
           askWhenAmbiguous: false,
         }),
       });
       const snap6 = (parseSseFrames(await msg6.text()).at(-1)?.data.snapshot ?? {}) as typeof done1;
-      assert.equal(snap6.artifacts[0].files[0].url, "/api/demo/assets/studio-mug-warm");
+      assertSignedInternalUrl(snap6.artifacts[0].files[0].url, "/api/demo/assets/studio-mug-warm");
 
       const msg7 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...user.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: "Turn this into a video",
           askWhenAmbiguous: false,
@@ -1710,8 +1788,287 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       });
       const snap7 = (parseSseFrames(await msg7.text()).at(-1)?.data.snapshot ?? {}) as typeof done1;
       assert.equal(snap7.artifacts[0].mediaType, "video");
-      assert.equal(snap7.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
+      assertSignedInternalUrl(snap7.artifacts[0].files[0].url, "/api/demo/assets/coastal-video");
       assert.match(snap7.artifacts[0].producedBy, /^Generic Demo Sample \(No prompt match\)/);
+    },
+    createDemoAgentService({ stepDelayMs: 5 }),
+  );
+});
+
+test("Demo Mode prevents studio-mug fallback across diverse categories, aligns Creative Plan with neutral placeholder/samples, and supports multi-turn switching", async () => {
+  const unmatchedPrompts: Array<{ prompt: string; expectedCategory: string }> = [
+    { prompt: "Golden retriever in a park", expectedCategory: "Animals & Pets" },
+    { prompt: "Luxury wristwatch", expectedCategory: "Luxury Product Photography" },
+    {
+      prompt: "Luxury wristwatch studio product photo on marble",
+      expectedCategory: "Luxury Product Photography",
+    },
+    { prompt: "Fantasy castle", expectedCategory: "Fantasy & Architecture" },
+    { prompt: "Anime explorer", expectedCategory: "Anime & Character Illustration" },
+    {
+      prompt: "Anime cyberpunk explorer in neon city",
+      expectedCategory: "Anime & Character Illustration",
+    },
+    { prompt: "Coffee shop promotional poster", expectedCategory: "Marketing & Promotional Poster" },
+    {
+      prompt: "Image background replacement",
+      expectedCategory: "Image Editing & Background Replacement",
+    },
+    { prompt: "Watercolor transformation", expectedCategory: "Artistic Style Transfer" },
+  ];
+
+  for (const tc of unmatchedPrompts) {
+    const match = matchDemoAsset(tc.prompt);
+    assert.equal(match.asset.key, "neutral-placeholder", `Expected neutral placeholder for "${tc.prompt}"`);
+    assert.equal(match.asset.mediaType, "image");
+    assert.equal(match.isGenericFallback, true);
+    assert.equal(match.categoryLabel, tc.expectedCategory);
+    assert.notEqual(match.asset.key, "studio-mug");
+  }
+
+  // Distinct bundled categories select their matching real samples without falling back to mug
+  const matchedPrompts: Array<{ prompt: string; expectedKey: string; expectedCategory: string }> = [
+    {
+      prompt: "Studio ceramic mug on travertine",
+      expectedKey: "studio-mug",
+      expectedCategory: "Beverage & Ceramic Drinkware",
+    },
+    {
+      prompt: "Steaming espresso cup in warm golden sunset glow",
+      expectedKey: "studio-mug-warm",
+      expectedCategory: "Beverage & Ceramic Drinkware",
+    },
+    {
+      prompt: "Editorial portrait",
+      expectedKey: "cyberpunk-portrait",
+      expectedCategory: "Editorial Portrait & Urban Cyberpunk",
+    },
+    {
+      prompt: "Night street portrait",
+      expectedKey: "cyberpunk-portrait",
+      expectedCategory: "Editorial Portrait & Urban Cyberpunk",
+    },
+    {
+      prompt: "Drone footage",
+      expectedKey: "coastal-video",
+      expectedCategory: "Coastal & Nature Motion Video",
+    },
+    {
+      prompt: "Football match highlights",
+      expectedKey: "football-video",
+      expectedCategory: "Sports & Stadium Motion Video",
+    },
+  ];
+
+  for (const tc of matchedPrompts) {
+    const match = matchDemoAsset(tc.prompt);
+    assert.equal(match.asset.key, tc.expectedKey, `Expected ${tc.expectedKey} for "${tc.prompt}"`);
+    assert.equal(match.isGenericFallback, false);
+    assert.equal(match.categoryLabel, tc.expectedCategory);
+  }
+
+  await withServer(
+    {},
+    undefined,
+    async (baseUrl, _store, user) => {
+      // Test full prompt -> clarification -> Creative Plan -> approval -> artifact preview/download across all 7 categories
+      for (const tc of unmatchedPrompts.filter((p) =>
+        [
+          "Golden retriever in a park",
+          "Luxury wristwatch",
+          "Fantasy castle",
+          "Anime explorer",
+          "Coffee shop promotional poster",
+          "Image background replacement",
+          "Watercolor transformation",
+        ].includes(p.prompt),
+      )) {
+        const convRes = await fetch(`${baseUrl}/api/conversations`, {
+          method: "POST",
+          headers: { ...user.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ categoryHint: "image", mode: "demo" }),
+        });
+        assert.equal(convRes.status, 201);
+        const { conversation } = (await convRes.json()) as { conversation: { id: string } };
+
+        const msgRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
+          method: "POST",
+          headers: { ...user.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: tc.prompt, askWhenAmbiguous: true }),
+        });
+        assert.equal(msgRes.status, 200);
+        const msgFrames = parseSseFrames(await msgRes.text());
+        const clarifySnap = msgFrames[msgFrames.length - 1].data.snapshot as {
+          responseId: string;
+          pendingInputs: Array<{
+            id: string;
+            kind: string;
+            questions: Array<{ id: string; options: Array<{ id: string }> }>;
+          }>;
+        };
+        assert.equal(clarifySnap.pendingInputs[0]?.kind, "clarification");
+        assert.equal(
+          clarifySnap.pendingInputs[0]?.questions[0]?.options[0]?.id,
+          "opt_generic_still",
+        );
+
+        const ansRes = await fetch(`${baseUrl}/api/responses/${clarifySnap.responseId}/answer`, {
+          method: "POST",
+          headers: { ...user.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputRequestId: clarifySnap.pendingInputs[0].id,
+            answer: {
+              kind: "answers",
+              answers: [
+                {
+                  questionId: clarifySnap.pendingInputs[0].questions[0].id,
+                  selectedOptionIds: ["opt_generic_still"],
+                },
+              ],
+            },
+          }),
+        });
+        assert.equal(ansRes.status, 200);
+        const planFrames = parseSseFrames(await ansRes.text());
+        const planSnap = planFrames[planFrames.length - 1].data.snapshot as {
+          responseId: string;
+          planSummary: string | null;
+          pendingInputs: Array<{ id: string; kind: string }>;
+        };
+        assert.match(planSnap.planSummary ?? "", new RegExp(`Category: ${tc.expectedCategory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+        assert.match(planSnap.planSummary ?? "", /Neutral Demo Placeholder/);
+        assert.equal(planSnap.pendingInputs[0]?.kind, "approval");
+
+        const approveRes = await fetch(`${baseUrl}/api/responses/${planSnap.responseId}/answer`, {
+          method: "POST",
+          headers: { ...user.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputRequestId: planSnap.pendingInputs[0].id,
+            answer: { kind: "approval", decision: "approve" },
+          }),
+        });
+        assert.equal(approveRes.status, 200);
+        const doneFrames = parseSseFrames(await approveRes.text());
+        const doneSnap = doneFrames[doneFrames.length - 1].data.snapshot as {
+          status: string;
+          planSummary: string | null;
+          artifacts: Array<{
+            id: string;
+            mediaType: string;
+            isDemoSample: boolean;
+            isDemoPlaceholder?: boolean;
+            demoCategory?: string;
+            producedBy: string;
+            files: Array<{ url: string; mimeType: string }>;
+          }>;
+        };
+
+        assert.equal(doneSnap.status, "completed");
+        assert.equal(doneSnap.artifacts[0].isDemoSample, true);
+        assert.equal(doneSnap.artifacts[0].isDemoPlaceholder, true);
+        assert.equal(doneSnap.artifacts[0].demoCategory, tc.expectedCategory);
+        assert.equal(doneSnap.artifacts[0].producedBy, `Neutral Demo Placeholder · ${tc.expectedCategory}`);
+        assertSignedInternalUrl(
+          doneSnap.artifacts[0].files[0].url,
+          "/api/demo/assets/neutral-placeholder",
+        );
+        assert.equal(doneSnap.artifacts[0].files[0].mimeType, "image/svg+xml");
+
+        // Verify signed preview endpoint serves the SVG placeholder (not JPEG mug) and download matches
+        const previewRes = await fetch(`${baseUrl}${doneSnap.artifacts[0].files[0].url}`);
+        assert.equal(previewRes.status, 200);
+        assert.match(previewRes.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+        const svgBody = await previewRes.text();
+        assert.match(svgBody, /NEUTRAL PLACEHOLDER/);
+
+        const dlRes = await fetch(
+          `${baseUrl}/api/media/download?conversationId=${conversation.id}&artifactId=${doneSnap.artifacts[0].id}`,
+          { headers: user.headers },
+        );
+        assert.equal(dlRes.status, 200);
+        assert.match(
+          dlRes.headers.get("content-disposition") ?? "",
+          /^attachment; filename="creativeflow-demo-neutral-placeholder\.svg"$/,
+        );
+      }
+
+      // Single conversation switching across mug -> cyberpunk -> image background replacement -> watercolor transformation
+      // must NOT stay stuck on mug or portrait
+      const multiConvRes = await fetch(`${baseUrl}/api/conversations`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ categoryHint: "general", mode: "demo" }),
+      });
+      const { conversation: multiConv } = (await multiConvRes.json()) as { conversation: { id: string } };
+
+      const turnChecks = [
+        {
+          prompt: "Minimalist ceramic mug",
+          expectedUrl: "/api/demo/assets/studio-mug",
+          expectedCategory: "Beverage & Ceramic Drinkware",
+        },
+        {
+          prompt: "Image background replacement",
+          expectedUrl: "/api/demo/assets/neutral-placeholder",
+          expectedCategory: "Image Editing & Background Replacement",
+        },
+        {
+          prompt: "Editorial portrait",
+          expectedUrl: "/api/demo/assets/cyberpunk-portrait",
+          expectedCategory: "Editorial Portrait & Urban Cyberpunk",
+        },
+        {
+          prompt: "Watercolor transformation",
+          expectedUrl: "/api/demo/assets/neutral-placeholder",
+          expectedCategory: "Artistic Style Transfer",
+        },
+        {
+          prompt: "Coffee shop promotional poster",
+          expectedUrl: "/api/demo/assets/neutral-placeholder",
+          expectedCategory: "Marketing & Promotional Poster",
+        },
+      ];
+
+      for (const step of turnChecks) {
+        const res = await fetch(`${baseUrl}/api/conversations/${multiConv.id}/messages`, {
+          method: "POST",
+          headers: { ...user.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: step.prompt, askWhenAmbiguous: false }),
+        });
+        assert.equal(res.status, 200);
+        const frames = parseSseFrames(await res.text());
+        let snap = frames[frames.length - 1].data.snapshot as {
+          responseId: string;
+          status: string;
+          planSummary: string | null;
+          pendingInputs: Array<{ id: string; kind: string }>;
+          artifacts: Array<{
+            demoCategory?: string;
+            files: Array<{ url: string }>;
+          }>;
+        };
+        if (snap.pendingInputs[0]?.kind === "approval") {
+          const appRes = await fetch(`${baseUrl}/api/responses/${snap.responseId}/answer`, {
+            method: "POST",
+            headers: { ...user.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              inputRequestId: snap.pendingInputs[0].id,
+              answer: { kind: "approval", decision: "approve" },
+            }),
+          });
+          const appFrames = parseSseFrames(await appRes.text());
+          snap = appFrames[appFrames.length - 1].data.snapshot as typeof snap;
+        }
+        assert.equal(snap.status, "completed");
+        assertSignedInternalUrl(snap.artifacts[0].files[0].url, step.expectedUrl);
+        assert.equal(snap.artifacts[0].demoCategory, step.expectedCategory);
+        if (snap.planSummary) {
+          assert.match(
+            snap.planSummary,
+            new RegExp(`Category: ${step.expectedCategory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+          );
+        }
+      }
     },
     createDemoAgentService({ stepDelayMs: 5 }),
   );

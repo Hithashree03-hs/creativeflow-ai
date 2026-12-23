@@ -1,14 +1,22 @@
 import {
   Image as ImageIcon,
+  LogOut,
   MessageSquare,
   Plus,
   Settings,
   Sparkles,
   Trash2,
+  UserCheck,
   Video,
   X,
 } from "lucide-react";
-import type { CategoryFilter, ConversationSummary, ExecutionMode } from "../types/chat";
+import type {
+  AuthSessionUsage,
+  CategoryFilter,
+  ConversationSummary,
+  EvaluatorUser,
+  ExecutionMode,
+} from "../types/chat";
 
 interface SidebarProps {
   conversations: ConversationSummary[];
@@ -16,6 +24,8 @@ interface SidebarProps {
   activeCategory: CategoryFilter;
   executionMode: ExecutionMode;
   cloudflareConfigured?: boolean;
+  currentUser?: EvaluatorUser | null;
+  usageStats?: AuthSessionUsage | null;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onNewConversation: (category?: CategoryFilter) => void;
@@ -23,6 +33,7 @@ interface SidebarProps {
   onDeleteConversation: (id: string) => void;
   onSelectCategory: (category: CategoryFilter) => void;
   onOpenSettings: () => void;
+  onLogout?: () => void;
 }
 
 export function Sidebar({
@@ -31,6 +42,8 @@ export function Sidebar({
   activeCategory,
   executionMode,
   cloudflareConfigured = false,
+  currentUser = null,
+  usageStats = null,
   isOpenMobile,
   onCloseMobile,
   onNewConversation,
@@ -38,6 +51,7 @@ export function Sidebar({
   onDeleteConversation,
   onSelectCategory,
   onOpenSettings,
+  onLogout,
 }: SidebarProps) {
   return (
     <>
@@ -51,7 +65,7 @@ export function Sidebar({
 
       <aside
         aria-label="Workspace navigation"
-        className={`fixed inset-y-0 left-0 z-50 flex h-full w-72 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/95 p-4 backdrop-blur-xl transition-transform duration-200 md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-full w-72 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950/95 p-4 backdrop-blur-xl transition-transform duration-200 md:static md:w-64 md:translate-x-0 lg:w-72 ${
           isOpenMobile ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -179,9 +193,14 @@ export function Sidebar({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteConversation(conv.id)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onDeleteConversation(conv.id);
+                      }}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onPointerDown={(event) => event.stopPropagation()}
                       aria-label={`Delete conversation ${conv.title}`}
-                      className="mr-1 rounded p-1 text-zinc-500 opacity-0 transition hover:bg-zinc-700/70 hover:text-rose-300 group-hover:opacity-100 focus:opacity-100"
+                      className="mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 opacity-85 transition hover:bg-zinc-700/70 hover:text-rose-300 focus:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 [@media(hover:hover)]:lg:opacity-0 [@media(hover:hover)]:lg:group-hover:opacity-100"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -192,7 +211,38 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="mt-4 border-t border-zinc-800/80 pt-3">
+        <div className="mt-4 space-y-2 border-t border-zinc-800/80 pt-3">
+          {currentUser ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-2 text-xs">
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 truncate font-medium text-zinc-200">
+                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span className="truncate">{currentUser.displayName}</span>
+                </p>
+                {usageStats ? (
+                  <p className="mt-0.5 text-[10px] text-zinc-400">
+                    {usageStats.liveGenerationsToday}/{usageStats.dailyLiveLimit} live runs today
+                  </p>
+                ) : null}
+              </div>
+              {onLogout ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLogout();
+                    onCloseMobile();
+                  }}
+                  aria-label="Sign out"
+                  title="Sign out"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-200"
+                >
+                  <LogOut className="h-3 w-3" />
+                  <span>Sign out</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
           <button
             type="button"
             onClick={() => {

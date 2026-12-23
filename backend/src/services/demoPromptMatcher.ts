@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AspectRatioPreference } from "../types/agent.js";
+import type { AspectRatioPreference, ConversationCategoryHint } from "../types/agent.js";
 
 const ASSETS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets");
 
@@ -9,7 +9,8 @@ export type DemoAssetKey =
   | "studio-mug-warm"
   | "cyberpunk-portrait"
   | "coastal-video"
-  | "football-video";
+  | "football-video"
+  | "neutral-placeholder";
 
 export type DemoMatchTier = "strong" | "partial" | "generic_fallback";
 
@@ -33,7 +34,9 @@ export interface DemoAssetMetadata {
   mediaType: "image" | "video";
   downloadFilename: string;
   producedByLabel: string;
+  categoryLabel: string;
   aspectRatioHint: AspectRatioPreference;
+  isNeutralPlaceholder?: boolean;
   profile: DemoAssetProfile;
 }
 
@@ -46,6 +49,7 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
     mediaType: "image",
     downloadFilename: "creativeflow-demo-studio-mug.jpg",
     producedByLabel: "Demo Sample · Studio Product Photo",
+    categoryLabel: "Beverage & Ceramic Drinkware",
     aspectRatioHint: "4:3",
     profile: {
       summary: "Matte cobalt ceramic coffee mug on travertine stone in soft morning daylight",
@@ -53,7 +57,7 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
       scenes: ["indoor_studio", "tabletop_stone"],
       actions: ["static_display"],
       styles: ["minimalist", "commercial_photography", "clean_natural"],
-      lighting: ["daylight_morning", "soft_shadows", "cool_neutral"],
+      lighting: ["lighting_daylight", "soft_shadows", "cool_neutral"],
       camera: ["still_life", "medium_closeup"],
       suitableUseCases: [
         "commercial product photography",
@@ -72,6 +76,7 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
     mediaType: "image",
     downloadFilename: "creativeflow-demo-studio-mug-warm.jpg",
     producedByLabel: "Demo Sample · Golden Hour Lighting Variant",
+    categoryLabel: "Beverage & Ceramic Drinkware",
     aspectRatioHint: "4:3",
     profile: {
       summary: "Steaming ceramic coffee mug on travertine stone in warm golden-hour sunset glow",
@@ -79,7 +84,7 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
       scenes: ["indoor_studio", "tabletop_stone"],
       actions: ["static_display", "steaming"],
       styles: ["minimalist", "commercial_photography", "cozy_atmospheric"],
-      lighting: ["warm_golden_hour", "amber_rim_light", "dark_moody"],
+      lighting: ["lighting_warm_golden", "amber_rim_light", "dark_moody"],
       camera: ["still_life", "medium_closeup"],
       suitableUseCases: [
         "hot coffee beverage photography",
@@ -98,6 +103,7 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
     mediaType: "image",
     downloadFilename: "creativeflow-demo-tokyo-portrait.jpg",
     producedByLabel: "Demo Sample · Editorial Portrait",
+    categoryLabel: "Editorial Portrait & Urban Cyberpunk",
     aspectRatioHint: "3:4",
     profile: {
       summary: "Editorial fashion model in iridescent rain jacket on a neon-lit wet city street at dusk",
@@ -105,8 +111,8 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
       scenes: ["urban_city", "street_alley"],
       actions: ["posing", "standing"],
       styles: ["editorial_fashion", "futuristic_cyberpunk", "film_35mm"],
-      lighting: ["night_dusk", "neon_glow", "rain_reflections"],
-      camera: ["portrait_vertical", "shallow_bokeh"],
+      lighting: ["lighting_night_neon", "neon_glow", "rain_reflections"],
+      camera: ["camera_portrait_editorial", "shallow_bokeh"],
       suitableUseCases: [
         "editorial fashion model portrait",
         "streetwear or runway apparel lookbook",
@@ -124,6 +130,7 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
     mediaType: "video",
     downloadFilename: "creativeflow-demo-coastal-cliffs.mp4",
     producedByLabel: "Demo Sample · Coastal Motion Video",
+    categoryLabel: "Coastal & Nature Motion Video",
     aspectRatioHint: "16:9",
     profile: {
       summary: "Aerial drone motion gliding over misty emerald sea cliffs and ocean waves at sunset",
@@ -131,8 +138,8 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
       scenes: ["outdoor_nature", "ocean_coast", "cliffs_terrain"],
       actions: ["gliding_flight", "flowing_waves"],
       styles: ["cinematic_scenic", "photorealistic_nature"],
-      lighting: ["warm_golden_hour", "misty_atmosphere", "daylight_morning"],
-      camera: ["aerial_drone", "sweeping_motion"],
+      lighting: ["lighting_warm_golden", "misty_atmosphere", "lighting_daylight"],
+      camera: ["camera_aerial_motion", "sweeping_motion"],
       suitableUseCases: [
         "aerial drone coastal landscape",
         "ocean waves and sea cliffs footage",
@@ -150,15 +157,16 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
     mediaType: "video",
     downloadFilename: "creativeflow-demo-football-match.mp4",
     producedByLabel: "Demo Sample · Football Stadium Motion Video",
+    categoryLabel: "Sports & Stadium Motion Video",
     aspectRatioHint: "16:9",
     profile: {
-      summary: "Night stadium football match motion sequence under floodlights with shot into goal",
+      summary: "Night stadium football match match motion sequence under floodlights with shot into goal",
       subjects: ["sports_football"],
       scenes: ["sports_stadium", "outdoor_turf_field"],
       actions: ["kicking_scoring", "diving_action", "fast_motion"],
       styles: ["sports_broadcast", "dynamic_action"],
-      lighting: ["night_dusk", "stadium_floodlights"],
-      camera: ["broadcast_tracking", "pan_and_zoom"],
+      lighting: ["lighting_night_neon", "stadium_floodlights"],
+      camera: ["camera_broadcast_action", "pan_and_zoom"],
       suitableUseCases: [
         "football or soccer match highlights",
         "stadium goal scoring clip",
@@ -166,6 +174,31 @@ const DEMO_MEDIA_ASSETS: Record<DemoAssetKey, DemoAssetMetadata> = {
       ],
       lexicon:
         "football soccer futsal footballer goalkeeper goalie striker midfielder referee match game goal goalpost net kick kickoff penalty corner pitch turf grass field stadium arena stands crowd floodlights night broadcast video clip action",
+    },
+  },
+  "neutral-placeholder": {
+    key: "neutral-placeholder",
+    filename: "demo-neutral-placeholder.svg",
+    filePath: path.join(ASSETS_DIR, "demo-neutral-placeholder.svg"),
+    mimeType: "image/svg+xml",
+    mediaType: "image",
+    downloadFilename: "creativeflow-demo-neutral-placeholder.svg",
+    producedByLabel: "Neutral Demo Placeholder",
+    categoryLabel: "Neutral Placeholder",
+    aspectRatioHint: "4:3",
+    isNeutralPlaceholder: true,
+    profile: {
+      summary: "Neutral placeholder graphic shown when no bundled Demo Sample matches the prompt category",
+      subjects: [],
+      scenes: [],
+      actions: [],
+      styles: [],
+      lighting: [],
+      camera: [],
+      suitableUseCases: [
+        "neutral image placeholder for prompt categories without a bundled photo",
+      ],
+      lexicon: "",
     },
   },
 };
@@ -483,7 +516,7 @@ const CONCEPT_ONTOLOGY: ConceptDefinition[] = [
     id: "architecture_interior",
     dimension: "scene",
     isSpecificDomain: true,
-    phrases: ["living room", "coffee shop", "art gallery"],
+    phrases: ["living room", "art gallery", "ancient temple", "stone fortress"],
     tokens: [
       "castle",
       "palace",
@@ -500,6 +533,253 @@ const CONCEPT_ONTOLOGY: ConceptDefinition[] = [
       "museum",
       "office",
       "bridge",
+      "interior",
+      "architecture",
+    ],
+  },
+  {
+    id: "product_luxury",
+    dimension: "subject",
+    isSpecificDomain: true,
+    phrases: [
+      "luxury wristwatch",
+      "luxury watch",
+      "mechanical watch",
+      "swiss watch",
+      "smart watch",
+      "perfume bottle",
+      "leather handbag",
+      "designer bag",
+      "diamond ring",
+      "wireless headphones",
+    ],
+    tokens: [
+      "wristwatch",
+      "watch",
+      "timepiece",
+      "chronograph",
+      "luxury",
+      "perfume",
+      "cologne",
+      "fragrance",
+      "bottle",
+      "jewelry",
+      "jewellery",
+      "necklace",
+      "bracelet",
+      "ring",
+      "earring",
+      "diamond",
+      "handbag",
+      "sunglasses",
+      "sneaker",
+      "headphones",
+      "earbuds",
+      "smartphone",
+      "laptop",
+      "cosmetics",
+      "skincare",
+      "serum",
+    ],
+  },
+  {
+    id: "fantasy_world",
+    dimension: "style",
+    isSpecificDomain: true,
+    phrases: [
+      "fantasy landscape",
+      "fantasy world",
+      "floating island",
+      "enchanted forest",
+    ],
+    tokens: [
+      "fantasy",
+      "medieval",
+      "mythical",
+      "enchanted",
+      "magical",
+      "magic",
+      "wizard",
+      "sorcerer",
+      "sorceress",
+      "fairy",
+      "elven",
+      "elf",
+      "kingdom",
+      "realm",
+      "dungeon",
+      "fortress",
+      "citadel",
+      "steampunk",
+      "clockwork",
+      "spire",
+    ],
+  },
+  {
+    id: "anime_illustration",
+    dimension: "style",
+    isSpecificDomain: true,
+    phrases: [
+      "anime character",
+      "anime style",
+      "studio ghibli",
+      "cel shaded",
+      "pixel art",
+      "2d illustration",
+      "digital illustration",
+      "concept art",
+      "comic book",
+    ],
+    tokens: [
+      "anime",
+      "manga",
+      "chibi",
+      "ghibli",
+      "cartoon",
+      "comic",
+      "pixel",
+      "cel",
+      "2d",
+    ],
+  },
+  {
+    id: "character_adventure",
+    dimension: "subject",
+    isSpecificDomain: true,
+    phrases: ["treasure hunter"],
+    tokens: [
+      "explorer",
+      "adventurer",
+      "traveler",
+      "traveller",
+      "knight",
+      "samurai",
+      "warrior",
+      "ninja",
+      "pirate",
+      "ranger",
+      "paladin",
+      "mage",
+      "hero",
+      "heroine",
+    ],
+  },
+  {
+    id: "coffee_cafe",
+    dimension: "scene",
+    isSpecificDomain: true,
+    phrases: ["coffee shop", "coffee house", "coffeehouse", "espresso bar", "coffee bar", "tea house"],
+    tokens: ["cafe", "coffeeshop", "barista", "roastery"],
+  },
+  {
+    id: "marketing_poster",
+    dimension: "subject",
+    isSpecificDomain: true,
+    phrases: [
+      "promotional poster",
+      "marketing poster",
+      "event poster",
+      "movie poster",
+      "concert poster",
+      "poster design",
+      "graphic design",
+      "social media banner",
+      "ad banner",
+    ],
+    tokens: [
+      "poster",
+      "promotional",
+      "promo",
+      "flyer",
+      "leaflet",
+      "brochure",
+      "banner",
+      "billboard",
+      "advertisement",
+      "advert",
+      "typography",
+      "graphic",
+      "branding",
+      "logo",
+      "infographic",
+      "menu",
+      "packaging",
+    ],
+  },
+  {
+    id: "image_editing",
+    dimension: "action",
+    isSpecificDomain: true,
+    phrases: [
+      "image background replacement",
+      "background replacement",
+      "replace background",
+      "remove background",
+      "swap background",
+      "change background",
+      "background removal",
+      "object removal",
+      "remove object",
+      "photo retouch",
+      "image editing",
+      "photo editing",
+      "face swap",
+    ],
+    tokens: [
+      "replacement",
+      "replace",
+      "remove",
+      "removal",
+      "swap",
+      "erase",
+      "inpaint",
+      "outpaint",
+      "retouch",
+      "composite",
+      "cutout",
+      "upscale",
+      "deblur",
+      "colorize",
+    ],
+  },
+  {
+    id: "style_transfer",
+    dimension: "style",
+    isSpecificDomain: true,
+    phrases: [
+      "watercolor transformation",
+      "style transfer",
+      "oil painting",
+      "watercolor painting",
+      "pencil sketch",
+      "charcoal drawing",
+      "line art",
+      "pop art",
+      "stained glass",
+      "ink wash",
+    ],
+    tokens: [
+      "watercolor",
+      "watercolour",
+      "transformation",
+      "transform",
+      "restyle",
+      "gouache",
+      "acrylic",
+      "pastel",
+      "charcoal",
+      "sketch",
+      "impressionist",
+      "cubist",
+      "mosaic",
+      "origami",
+      "papercraft",
+      "claymation",
+      "engraving",
+      "woodcut",
+      "linocut",
+      "etching",
+      "ukiyo",
     ],
   },
   {
@@ -827,6 +1107,30 @@ const EXPLICIT_IMAGE_WORDS = new Set([
   "sketch",
   "wallpaper",
   "render",
+  "watercolor",
+  "watercolour",
+  "gouache",
+  "charcoal",
+  "pastel",
+]);
+
+const FORMAT_ONLY_WORDS = new Set([
+  "image",
+  "photo",
+  "photograph",
+  "picture",
+  "pic",
+  "still",
+  "snapshot",
+  "video",
+  "clip",
+  "footage",
+  "reel",
+  "movie",
+  "film",
+  "mp4",
+  "mov",
+  "webm",
 ]);
 
 const STOPWORDS = new Set([
@@ -1001,6 +1305,19 @@ const IRREGULAR_NORMALIZATIONS: Record<string, string> = {
   rainy: "rain",
   misty: "mist",
   sunny: "sunlight",
+  watercolour: "watercolor",
+  watercolors: "watercolor",
+  watercolours: "watercolor",
+  transformations: "transformation",
+  watches: "watch",
+  wristwatches: "wristwatch",
+  cafes: "cafe",
+  cafés: "cafe",
+  café: "cafe",
+  sketches: "sketch",
+  posters: "poster",
+  castles: "castle",
+  explorers: "explorer",
 };
 
 function normalizeToken(raw: string): string {
@@ -1039,6 +1356,7 @@ const ASSET_LEXICON_TOKENS: Record<DemoAssetKey, Set<string>> = {
   "cyberpunk-portrait": new Set(tokenizeNormalized(DEMO_MEDIA_ASSETS["cyberpunk-portrait"].profile.lexicon)),
   "coastal-video": new Set(tokenizeNormalized(DEMO_MEDIA_ASSETS["coastal-video"].profile.lexicon)),
   "football-video": new Set(tokenizeNormalized(DEMO_MEDIA_ASSETS["football-video"].profile.lexicon)),
+  "neutral-placeholder": new Set(),
 };
 
 export interface PromptInterpretation {
@@ -1047,6 +1365,7 @@ export interface PromptInterpretation {
   contentTokens: string[];
   requestedMediaType: "image" | "video" | "unspecified";
   mediaTypeExplicit: boolean;
+  categoryHintApplied: boolean;
   concepts: Set<string>;
   subjects: string[];
   settings: string[];
@@ -1056,6 +1375,7 @@ export interface PromptInterpretation {
   camera: string[];
   specificDomains: string[];
   isFollowUpRefinement: boolean;
+  categoryLabel: string;
   summary: string;
 }
 
@@ -1064,6 +1384,10 @@ export interface PromptMatchContext {
   lastMediaType?: "image" | "video";
   lastMatchTier?: DemoMatchTier;
   lastPrompt?: string;
+  lastCategoryLabel?: string;
+  categoryHint?: ConversationCategoryHint;
+  attachmentAssetKeys?: DemoAssetKey[];
+  hasAttachments?: boolean;
 }
 
 export interface DemoPromptMatchResult {
@@ -1072,7 +1396,87 @@ export interface DemoPromptMatchResult {
   isGenericFallback: boolean;
   score: number;
   interpretation: PromptInterpretation;
+  categoryLabel: string;
   reason: string;
+}
+
+const DOMAIN_CATEGORY_RULES: Array<{
+  allOf?: string[];
+  anyOf?: string[];
+  label: string;
+  imageLabel?: string;
+}> = [
+  { anyOf: ["image_editing"], label: "Image Editing & Background Replacement" },
+  { anyOf: ["style_transfer"], label: "Artistic Style Transfer" },
+  { anyOf: ["marketing_poster"], label: "Marketing & Promotional Poster" },
+  { anyOf: ["anime_illustration"], label: "Anime & Character Illustration" },
+  { anyOf: ["character_adventure"], label: "Character Illustration & Adventure" },
+  { anyOf: ["product_luxury"], label: "Luxury Product Photography" },
+  { allOf: ["fantasy_world", "architecture_interior"], label: "Fantasy & Architecture" },
+  { anyOf: ["fantasy_world"], label: "Fantasy Worlds & Concept Art" },
+  { anyOf: ["architecture_interior"], label: "Architecture & Interiors" },
+  { anyOf: ["animal_pet"], label: "Animals & Pets" },
+  { anyOf: ["park_outdoor_leisure"], label: "Outdoor Park & Nature" },
+  { anyOf: ["coffee_cafe"], label: "Café & Coffeehouse" },
+  { anyOf: ["culinary_food"], label: "Culinary & Food" },
+  { anyOf: ["space_cosmos"], label: "Space & Cosmos" },
+  { anyOf: ["underwater_marine"], label: "Underwater & Marine Life" },
+  { anyOf: ["abstract_art"], label: "Abstract & Kinetic Art" },
+  { anyOf: ["vehicles_transport"], label: "Vehicles & Transportation" },
+  { anyOf: ["music_performance"], label: "Music & Live Performance" },
+  {
+    anyOf: ["sports_football"],
+    label: "Sports & Stadium Motion Video",
+    imageLabel: "Sports & Football",
+  },
+  { anyOf: ["sports_other"], label: "Sports & Athletics" },
+  { anyOf: ["beverage_drinkware"], label: "Beverage & Ceramic Drinkware" },
+  { anyOf: ["fashion_apparel"], label: "Editorial Portrait & Urban Cyberpunk" },
+  {
+    allOf: ["urban_city", "camera_portrait_editorial"],
+    label: "Editorial Portrait & Urban Cyberpunk",
+  },
+  { anyOf: ["urban_city"], label: "Urban Cyberpunk & Night Scene" },
+  { anyOf: ["futuristic_cyberpunk"], label: "Futuristic & Cyberpunk" },
+  {
+    anyOf: ["coastal_ocean"],
+    label: "Coastal & Nature Motion Video",
+    imageLabel: "Coastal & Ocean Scenery",
+  },
+  {
+    anyOf: ["nature_water_forest"],
+    label: "Nature, Water & Coastal Video",
+    imageLabel: "Nature & Landscapes",
+  },
+];
+
+function inferPromptCategoryLabel(
+  concepts: Set<string>,
+  requestedMediaType: "image" | "video" | "unspecified",
+  isFallback = false,
+): string {
+  for (const rule of DOMAIN_CATEGORY_RULES) {
+    const matchesAll = rule.allOf ? rule.allOf.every((id) => concepts.has(id)) : true;
+    const matchesAny = rule.anyOf ? rule.anyOf.some((id) => concepts.has(id)) : true;
+    if (matchesAll && matchesAny) {
+      if ((isFallback || requestedMediaType === "image") && rule.imageLabel) {
+        return rule.imageLabel;
+      }
+      return rule.label;
+    }
+  }
+
+  if (concepts.has("camera_portrait_editorial") || concepts.has("editorial_fashion")) {
+    return "Editorial Portrait & Urban Cyberpunk";
+  }
+  if (concepts.has("camera_aerial_motion")) {
+    return "Coastal & Nature Motion Video";
+  }
+  if (concepts.has("product_still_life")) {
+    return "Studio Product Still Life";
+  }
+
+  return requestedMediaType === "video" ? "General Video Brief" : "General Creative Brief";
 }
 
 function detectExplicitMediaType(tokens: string[], lowerPrompt: string): "image" | "video" | "unspecified" {
@@ -1102,6 +1506,7 @@ function detectExplicitMediaType(tokens: string[], lowerPrompt: string): "image"
 
 function buildInterpretationSummary(interp: {
   requestedMediaType: "image" | "video" | "unspecified";
+  categoryLabel: string;
   specificDomains: string[];
   styles: string[];
   lighting: string[];
@@ -1121,8 +1526,8 @@ function buildInterpretationSummary(interp: {
     .slice(0, 3)
     .map((s) => s.replace(/_/g, " "));
   return styleNotes.length > 0
-    ? `${mediaDesc} · focus: ${subjectHint} (${styleNotes.join(", ")})`
-    : `${mediaDesc} · focus: ${subjectHint}`;
+    ? `${mediaDesc} · category: ${interp.categoryLabel} · focus: ${subjectHint} (${styleNotes.join(", ")})`
+    : `${mediaDesc} · category: ${interp.categoryLabel} · focus: ${subjectHint}`;
 }
 
 export function interpretPrompt(
@@ -1184,7 +1589,7 @@ export function interpretPrompt(
   });
 
   const contentTokens = normalizedTokens.filter(
-    (tok) => !STOPWORDS.has(tok) && !EXPLICIT_VIDEO_WORDS.has(tok) && !EXPLICIT_IMAGE_WORDS.has(tok),
+    (tok) => !STOPWORDS.has(tok) && !FORMAT_ONLY_WORDS.has(tok),
   );
 
   const byDimension = (dim: ConceptDimension): string[] =>
@@ -1201,10 +1606,20 @@ export function interpretPrompt(
   const specificDomains = Array.from(matchedConcepts).filter((id) => SPECIFIC_CONCEPT_IDS.has(id));
 
   const explicitMedia = detectExplicitMediaType(normalizedTokens, lowerPrompt);
-  const hasPronounReference = /\b(it|this|that|same|background|lighting|brighter|darker|warmer|cooler|slower|faster|closer)\b/i.test(
-    lowerPrompt,
-  );
+  const hasPronounReference =
+    /\b(it|this|that|same|lighting|brighter|darker|warmer|cooler|slower|faster|closer|wider)\b/i.test(
+      lowerPrompt,
+    ) ||
+    (/\bbackground\b/i.test(lowerPrompt) &&
+      !matchedConcepts.has("image_editing") &&
+      /\b(make|warmer|cooler|brighter|darker|dimmer|softer|golden|sunset|night|neon)\b/i.test(
+        lowerPrompt,
+      ));
   const hasNewSpecificDomain = specificDomains.length > 0;
+  const hasStandaloneShotAnchor =
+    !hasPronounReference &&
+    lighting.length === 0 &&
+    (camera.includes("camera_portrait_editorial") || camera.includes("camera_aerial_motion"));
   const hasNovelSubjectTokens =
     contentTokens.length > 0 &&
     !hasPronounReference &&
@@ -1214,19 +1629,30 @@ export function interpretPrompt(
     camera.length === 0 &&
     actions.length === 0;
 
+  const anchorAssetKey = context.attachmentAssetKeys?.[0] ?? context.lastAssetKey;
   const isFollowUpRefinement = Boolean(
-    context.lastAssetKey &&
+    anchorAssetKey &&
       !hasNewSpecificDomain &&
+      !hasStandaloneShotAnchor &&
       !hasNovelSubjectTokens &&
       (hasPronounReference || lighting.length > 0 || styles.length > 0 || camera.length > 0 || explicitMedia !== "unspecified"),
   );
 
   const mediaTypeExplicit = explicitMedia !== "unspecified";
+  const categoryHintApplied = Boolean(
+    !mediaTypeExplicit &&
+      !isFollowUpRefinement &&
+      (context.categoryHint === "image" || context.categoryHint === "video"),
+  );
   const requestedMediaType: "image" | "video" | "unspecified" = mediaTypeExplicit
     ? explicitMedia
     : isFollowUpRefinement && context.lastMediaType
       ? context.lastMediaType
-      : "unspecified";
+      : categoryHintApplied
+        ? (context.categoryHint as "image" | "video")
+        : "unspecified";
+
+  const categoryLabel = inferPromptCategoryLabel(matchedConcepts, requestedMediaType, false);
 
   return {
     rawPrompt: prompt,
@@ -1234,6 +1660,7 @@ export function interpretPrompt(
     contentTokens,
     requestedMediaType,
     mediaTypeExplicit,
+    categoryHintApplied,
     concepts: matchedConcepts,
     subjects,
     settings,
@@ -1243,8 +1670,10 @@ export function interpretPrompt(
     camera,
     specificDomains,
     isFollowUpRefinement,
+    categoryLabel,
     summary: buildInterpretationSummary({
       requestedMediaType,
+      categoryLabel,
       specificDomains,
       styles,
       lighting,
@@ -1369,7 +1798,7 @@ function evaluateAssetForPrompt(
 function selectGenericFallbackAsset(requestedMediaType: "image" | "video" | "unspecified"): DemoAssetMetadata {
   return requestedMediaType === "video"
     ? DEMO_MEDIA_ASSETS["coastal-video"]
-    : DEMO_MEDIA_ASSETS["studio-mug"];
+    : DEMO_MEDIA_ASSETS["neutral-placeholder"];
 }
 
 function describeMatchedReasons(best: CandidateEvaluation): string {
@@ -1389,12 +1818,21 @@ function resolveFollowUpRefinement(
   interp: PromptInterpretation,
   context: PromptMatchContext,
 ): DemoPromptMatchResult | null {
-  if (!interp.isFollowUpRefinement || !context.lastAssetKey) {
+  const anchorKey = context.attachmentAssetKeys?.[0] ?? context.lastAssetKey;
+  if (!interp.isFollowUpRefinement || !anchorKey) {
     return null;
   }
-  const previousAsset = getDemoAssetByKey(context.lastAssetKey);
+  const previousAsset = getDemoAssetByKey(anchorKey);
   if (!previousAsset) {
     return null;
+  }
+
+  // If the previous turn was a generic placeholder/fallback, allow a direct match to escape it.
+  if (previousAsset.isNeutralPlaceholder || context.lastMatchTier === "generic_fallback") {
+    const directMatch = matchInterpretedPrompt(interp);
+    if (!directMatch.isGenericFallback) {
+      return directMatch;
+    }
   }
 
   // Media-type switch on the same subject (e.g. "Turn this into a video" or "Make it a still photo")
@@ -1403,16 +1841,25 @@ function resolveFollowUpRefinement(
       const combinedInterp = interpretPrompt(context.lastPrompt, {});
       combinedInterp.requestedMediaType = interp.requestedMediaType;
       combinedInterp.mediaTypeExplicit = true;
+      combinedInterp.categoryLabel = inferPromptCategoryLabel(
+        combinedInterp.concepts,
+        combinedInterp.requestedMediaType,
+        false,
+      );
       combinedInterp.summary = buildInterpretationSummary(combinedInterp);
       return matchInterpretedPrompt(combinedInterp);
     }
     const fallback = selectGenericFallbackAsset(interp.requestedMediaType);
+    const categoryLabel =
+      context.lastCategoryLabel ??
+      inferPromptCategoryLabel(interp.concepts, interp.requestedMediaType, true);
     return {
       asset: fallback,
       matchTier: "generic_fallback",
       isGenericFallback: true,
       score: 0,
       interpretation: interp,
+      categoryLabel,
       reason: `switched format to ${interp.requestedMediaType}; no bundled ${interp.requestedMediaType} asset matches the previous subject`,
     };
   }
@@ -1429,6 +1876,7 @@ function resolveFollowUpRefinement(
       isGenericFallback: (context.lastMatchTier ?? "strong") === "generic_fallback",
       score: 8,
       interpretation: interp,
+      categoryLabel: warmAsset.categoryLabel,
       reason: "follow-up warm golden-hour lighting refinement",
     };
   }
@@ -1440,30 +1888,39 @@ function resolveFollowUpRefinement(
       isGenericFallback: (context.lastMatchTier ?? "strong") === "generic_fallback",
       score: 8,
       interpretation: interp,
+      categoryLabel: coolAsset.categoryLabel,
       reason: "follow-up cool morning lighting refinement",
     };
   }
 
-  const tier = context.lastMatchTier ?? "strong";
+  const tier =
+    previousAsset.isNeutralPlaceholder ? "generic_fallback" : (context.lastMatchTier ?? "strong");
+  const isFallback = tier === "generic_fallback" || Boolean(previousAsset.isNeutralPlaceholder);
+  const categoryLabel = isFallback
+    ? context.lastCategoryLabel ?? interp.categoryLabel
+    : previousAsset.categoryLabel;
+
   return {
     asset: previousAsset,
     matchTier: tier,
-    isGenericFallback: tier === "generic_fallback",
-    score: tier === "generic_fallback" ? 0 : 7,
+    isGenericFallback: isFallback,
+    score: isFallback ? 0 : 7,
     interpretation: interp,
-    reason:
-      tier === "generic_fallback"
-        ? "follow-up refinement continuing generic Demo Sample preview"
-        : "follow-up refinement preserving current Demo Sample context",
+    categoryLabel,
+    reason: isFallback
+      ? "follow-up refinement continuing neutral placeholder preview"
+      : "follow-up refinement preserving current Demo Sample context",
   };
 }
 
 function matchInterpretedPrompt(interp: PromptInterpretation): DemoPromptMatchResult {
-  const allAssets = listDemoAssets();
-  const candidates =
-    interp.mediaTypeExplicit && interp.requestedMediaType !== "unspecified"
-      ? allAssets.filter((a) => a.mediaType === interp.requestedMediaType)
-      : allAssets;
+  const selectableAssets = listDemoAssets().filter((a) => !a.isNeutralPlaceholder);
+  const restrictToMediaType =
+    interp.requestedMediaType !== "unspecified" &&
+    (interp.mediaTypeExplicit || interp.categoryHintApplied);
+  const candidates = restrictToMediaType
+    ? selectableAssets.filter((a) => a.mediaType === interp.requestedMediaType)
+    : selectableAssets;
 
   const evaluations = candidates
     .map((asset) => evaluateAssetForPrompt(asset, interp))
@@ -1472,28 +1929,40 @@ function matchInterpretedPrompt(interp: PromptInterpretation): DemoPromptMatchRe
   const best = evaluations[0];
   if (!best) {
     const fallback = selectGenericFallbackAsset(interp.requestedMediaType);
+    const categoryLabel = inferPromptCategoryLabel(interp.concepts, interp.requestedMediaType, true);
     return {
       asset: fallback,
       matchTier: "generic_fallback",
       isGenericFallback: true,
       score: 0,
       interpretation: interp,
+      categoryLabel,
       reason: "no bundled demo asset available for requested media type",
     };
   }
 
   const hasUnsupportedDomain = best.unsupportedDomains.length > 0;
   const hasMatchedSpecificDomain = best.matchedPrimaryDomains.length > 0;
+  const hasPortraitAnchor =
+    best.asset.key === "cyberpunk-portrait" &&
+    interp.camera.includes("camera_portrait_editorial") &&
+    best.matchedLexiconCount >= 2 &&
+    best.score >= 4.0;
+  const hasAerialVideoAnchor =
+    best.asset.key === "coastal-video" &&
+    interp.camera.includes("camera_aerial_motion") &&
+    best.matchedLexiconCount >= 1 &&
+    best.score >= 2.5;
 
   // Reject matches where the prompt introduces specific domains not represented by the asset,
-  // or where completely unfamiliar tokens have no meaningful concept or lexical overlap.
+  // or where lighting/generic style words lack a domain or camera anchor.
   const hasRelevantMatch =
     !hasUnsupportedDomain &&
-    (hasMatchedSpecificDomain || best.matchedLexiconCount >= 2) &&
-    best.score >= 4.0;
+    ((hasMatchedSpecificDomain && best.score >= 4.0) || hasPortraitAnchor || hasAerialVideoAnchor);
 
   if (!hasRelevantMatch) {
     const fallback = selectGenericFallbackAsset(interp.requestedMediaType);
+    const categoryLabel = inferPromptCategoryLabel(interp.concepts, interp.requestedMediaType, true);
     const missingDesc =
       best.unsupportedDomains.length > 0
         ? best.unsupportedDomains.map((d) => d.replace(/_/g, " ")).join(", ")
@@ -1504,6 +1973,7 @@ function matchInterpretedPrompt(interp: PromptInterpretation): DemoPromptMatchRe
       isGenericFallback: true,
       score: best.score,
       interpretation: interp,
+      categoryLabel,
       reason: `no bundled sample matches ${missingDesc}`,
     };
   }
@@ -1519,12 +1989,18 @@ function matchInterpretedPrompt(interp: PromptInterpretation): DemoPromptMatchRe
     !interp.concepts.has("nature_water_forest");
 
   const matchTier: DemoMatchTier = isStrongMatch ? "strong" : "partial";
+  const categoryLabel =
+    matchTier === "strong"
+      ? best.asset.categoryLabel
+      : inferPromptCategoryLabel(interp.concepts, best.asset.mediaType, false);
+
   return {
     asset: best.asset,
     matchTier,
     isGenericFallback: false,
     score: best.score,
     interpretation: interp,
+    categoryLabel,
     reason: describeMatchedReasons(best),
   };
 }

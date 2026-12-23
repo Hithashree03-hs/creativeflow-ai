@@ -4,10 +4,12 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import type { AgentClient } from "@fal-ai/client";
 import { createApp } from "../src/app.js";
+import { createAuthService } from "../src/services/authService.js";
 import { createCloudflareImageService } from "../src/services/cloudflareImage.js";
 import { createDemoAgentService } from "../src/services/demoAgent.js";
 import { createFalAgentService } from "../src/services/falAgent.js";
-import { InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { InMemoryAuthStore, InMemoryConversationStore } from "../src/services/sessionStore.js";
+import { assertSignedInternalUrl, seedAndLoginTestEvaluator } from "./testHelpers.js";
 
 const VALID_PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
 const VALID_MP4_BYTES = new Uint8Array([
@@ -34,11 +36,16 @@ function parseSseFrames(raw: string): Array<{ event: string; data: Record<string
 
 test("POST /api/media/upload validates media bytes, serves previews with Range support, and enforces session ownership", async () => {
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService: createFalAgentService(() => ({}) as unknown as AgentClient),
     cloudflareService: null,
     demoAgentService: createDemoAgentService({ stepDelayMs: 5 }),
+    rateLimitConfig: { uploadMax: 100, apiMax: 500 },
   });
 
   const server = app.listen(0, "127.0.0.1");
@@ -47,13 +54,15 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const convA = store.create({ categoryHint: "image", mode: "live" });
-    const convB = store.create({ categoryHint: "image", mode: "live" });
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
+    const convA = await store.create(user.userId, { categoryHint: "image", mode: "live" });
+    const convB = await store.create(user.userId, { categoryHint: "image", mode: "live" });
 
     // Reject unrecognized executable/text payloads
     const badRes = await fetch(`${baseUrl}/api/media/upload?conversationId=${convA.id}`, {
       method: "POST",
       headers: {
+        ...user.headers,
         "Content-Type": "image/png",
         "X-Filename": "fake.png",
       },
@@ -65,6 +74,7 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
     const pngUploadRes = await fetch(`${baseUrl}/api/media/upload?conversationId=${convA.id}`, {
       method: "POST",
       headers: {
+        ...user.headers,
         "Content-Type": "image/png",
         "X-Filename": encodeURIComponent("../reference mug.png"),
       },
@@ -85,12 +95,12 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
     assert.equal(pngJson.attachment.mediaType, "image");
     assert.equal(pngJson.attachment.mimeType, "image/png");
     assert.equal(pngJson.attachment.label, "reference_mug.png");
-    assert.equal(
+    assertSignedInternalUrl(
       pngJson.attachment.previewUrl,
       `/api/media/uploads/${convA.id}/${pngJson.attachment.id}`,
     );
 
-    // Preview returns exact bytes + safe headers
+    // Signed preview URL works cleanly without Authorization header
     const previewRes = await fetch(`${baseUrl}${pngJson.attachment.previewUrl}`);
     assert.equal(previewRes.status, 200);
     assert.equal(previewRes.headers.get("content-type"), "image/png");
@@ -101,6 +111,7 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
     // Cross-conversation upload preview blocked
     const crossRes = await fetch(
       `${baseUrl}/api/media/uploads/${convB.id}/${pngJson.attachment.id}`,
+      { headers: user.headers },
     );
     assert.equal(crossRes.status, 404);
 
@@ -108,6 +119,7 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
     const mp4UploadRes = await fetch(`${baseUrl}/api/media/upload?conversationId=${convA.id}`, {
       method: "POST",
       headers: {
+        ...user.headers,
         "Content-Type": "video/mp4",
         "X-Filename": "clip.mp4",
       },
@@ -128,18 +140,22 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
     assert.deepEqual(new Uint8Array(await rangeRes.arrayBuffer()), VALID_MP4_BYTES.subarray(0, 8));
 
     // Deleting conversation clears uploaded files
-    const delRes = await fetch(`${baseUrl}/api/conversations/${convA.id}`, { method: "DELETE" });
+    const delRes = await fetch(`${baseUrl}/api/conversations/${convA.id}`, {
+      method: "DELETE",
+      headers: user.headers,
+    });
     assert.equal(delRes.status, 200);
     const afterDel = await fetch(`${baseUrl}${pngJson.attachment.previewUrl}`);
     assert.equal(afterDel.status, 404);
 
-    // Oversized upload exceeding express.raw limit (52 MiB) returns 413 MEDIA_TOO_LARGE instead of 500
-    const oversizeConv = store.create({ categoryHint: "image", mode: "live" });
+    // Oversized upload exceeding limit (53 MiB) returns 413 MEDIA_TOO_LARGE
+    const oversizeConv = await store.create(user.userId, { categoryHint: "image", mode: "live" });
     const oversizedPayload = Buffer.alloc(53 * 1024 * 1024);
     oversizedPayload.set(VALID_PNG_BYTES, 0);
     const oversizeRes = await fetch(`${baseUrl}/api/media/upload?conversationId=${oversizeConv.id}`, {
       method: "POST",
       headers: {
+        ...user.headers,
         "Content-Type": "image/png",
         "X-Filename": "huge.png",
       },
@@ -149,6 +165,7 @@ test("POST /api/media/upload validates media bytes, serves previews with Range s
     const oversizeJson = (await oversizeRes.json()) as { error: { code: string } };
     assert.equal(oversizeJson.error.code, "MEDIA_TOO_LARGE");
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });
@@ -209,11 +226,17 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
       ),
   });
 
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
+
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService,
     cloudflareService,
     demoAgentService: createDemoAgentService({ stepDelayMs: 5 }),
+    rateLimitConfig: { generationMax: 100, uploadMax: 100, apiMax: 500 },
   });
 
   const server = app.listen(0, "127.0.0.1");
@@ -222,10 +245,11 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
     // 1. Create live conversation (auto defaults to Cloudflare for text-to-image)
     const convRes = await fetch(`${baseUrl}/api/conversations`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ categoryHint: "image", mode: "live" }),
     });
     assert.equal(convRes.status, 201);
@@ -234,7 +258,7 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     // Generate Turn 1 image with Cloudflare
     const cfMsg = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: "A ceramic mug" }),
     });
     const cfFrames = parseSseFrames(await cfMsg.text());
@@ -246,14 +270,14 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     // 2. Upload user PNG & MP4 files
     const imgUp = await fetch(`${baseUrl}/api/media/upload?conversationId=${conversation.id}`, {
       method: "POST",
-      headers: { "Content-Type": "image/png", "X-Filename": "mug.png" },
+      headers: { ...user.headers, "Content-Type": "image/png", "X-Filename": "mug.png" },
       body: VALID_PNG_BYTES,
     });
     const imgAttachment = ((await imgUp.json()) as { attachment: { id: string } }).attachment;
 
     const vidUp = await fetch(`${baseUrl}/api/media/upload?conversationId=${conversation.id}`, {
       method: "POST",
-      headers: { "Content-Type": "video/mp4", "X-Filename": "scene.mp4" },
+      headers: { ...user.headers, "Content-Type": "video/mp4", "X-Filename": "scene.mp4" },
       body: VALID_MP4_BYTES,
     });
     const vidAttachment = ((await vidUp.json()) as { attachment: { id: string } }).attachment;
@@ -261,7 +285,7 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     // Explicit provider="cloudflare" with attachments fails safely (no silent drop or demo fallback)
     const cfRejectRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Change background to forest",
         provider: "cloudflare",
@@ -275,7 +299,7 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     // Unauthorized edit model is rejected before uploading or calling fal
     const badModelRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Change background to forest",
         falModel: "google/nano-banana-3/edit",
@@ -291,7 +315,7 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     // 3. Edit using uploaded image + Cloudflare artifact in "auto" mode -> defaults to google/nano-banana-2.1/edit
     const editRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Combine both styles on marble",
         aspectRatio: "1:1",
@@ -324,7 +348,7 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     const editedArtifactId = editDone.artifacts[0].id;
     const reuseRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Make the mug darker",
         falModel: "openai/gpt-image-2/edit",
@@ -359,7 +383,7 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     // 5. Video upload attachment is blocked in Live Mode (Version 2 / Coming Soon) without invoking fal
     const videoEditRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Overlay the edited mug onto the video clip",
         attachments: [
@@ -374,12 +398,15 @@ test("Uploaded image and artifact editing uses only authorized edit models and b
     assert.equal(agentCreateCalls, 0);
     assert.equal(subscribeCalls.length, 2);
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });
 
 test("PATCH /api/conversations/:id updates empty video conversation with uploaded image to image category cleanly", async () => {
   const store = new InMemoryConversationStore();
+  const authStore = new InMemoryAuthStore();
+  const authService = createAuthService({ store: authStore, bcryptRounds: 4 });
   const subscribeCalls: string[] = [];
 
   const mockAgent = {
@@ -404,9 +431,12 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
 
   const app = createApp({
     store,
+    authStore,
+    authService,
     agentService,
     cloudflareService: null,
     demoAgentService: createDemoAgentService({ stepDelayMs: 5 }),
+    rateLimitConfig: { generationMax: 100, uploadMax: 100, apiMax: 500 },
   });
 
   const server = app.listen(0, "127.0.0.1");
@@ -415,10 +445,11 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const user = await seedAndLoginTestEvaluator({ baseUrl, authStore, authService });
     // 1. Create empty Video Studio conversation and upload an image
     const createRes = await fetch(`${baseUrl}/api/conversations`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ categoryHint: "video", mode: "live" }),
     });
     assert.equal(createRes.status, 201);
@@ -426,7 +457,7 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
 
     const uploadRes = await fetch(`${baseUrl}/api/media/upload?conversationId=${conversation.id}`, {
       method: "POST",
-      headers: { "Content-Type": "image/png", "X-Filename": "sketch.png" },
+      headers: { ...user.headers, "Content-Type": "image/png", "X-Filename": "sketch.png" },
       body: VALID_PNG_BYTES,
     });
     assert.equal(uploadRes.status, 201);
@@ -435,7 +466,7 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
     // 2. While categoryHint is still video, message submission stays blocked
     const blockedRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Turn sketch into product photo",
         attachments: [{ kind: "upload", id: attachment.id }],
@@ -447,7 +478,7 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
     // 3. Switching empty conversation to image preserves the uploaded attachment
     const patchRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ categoryHint: "image" }),
     });
     assert.equal(patchRes.status, 200);
@@ -456,7 +487,7 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
 
     const editRes = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: "Turn sketch into product photo",
         attachments: [{ kind: "upload", id: attachment.id }],
@@ -470,11 +501,12 @@ test("PATCH /api/conversations/:id updates empty video conversation with uploade
     // 4. PATCH on non-empty conversation is rejected safely
     const nonEmptyPatch = await fetch(`${baseUrl}/api/conversations/${conversation.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...user.headers, "Content-Type": "application/json" },
       body: JSON.stringify({ categoryHint: "video" }),
     });
     assert.equal(nonEmptyPatch.status, 409);
   } finally {
+    (app.locals.dispose as (() => void) | undefined)?.();
     server.close();
   }
 });

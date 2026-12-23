@@ -160,6 +160,7 @@ export function useCreativeChat() {
   const streamAbortRef = useRef<AbortController | null>(null);
   const activeConversationRef = useRef<ConversationDetail | null>(null);
   const activeCategoryRef = useRef<CategoryFilter>("general");
+  const executionModeRef = useRef<ExecutionMode>("live");
   const pendingAttachmentsRef = useRef<MessageAttachment[]>([]);
   const activeUploadsCountRef = useRef(0);
   const isUploadingRef = useRef(false);
@@ -184,6 +185,10 @@ export function useCreativeChat() {
   useEffect(() => {
     activeCategoryRef.current = activeCategory;
   }, [activeCategory]);
+
+  useEffect(() => {
+    executionModeRef.current = executionMode;
+  }, [executionMode]);
 
   useEffect(() => {
     pendingAttachmentsRef.current = pendingAttachments;
@@ -326,6 +331,7 @@ export function useCreativeChat() {
     categorySyncSeqRef.current += 1;
     categorySyncQueueRef.current = Promise.resolve(true);
     activeCategoryRef.current = "general";
+    executionModeRef.current = "live";
     activeConversationRef.current = null;
     lastConfirmedCategoryRef.current = null;
     pendingCategorySyncRef.current = null;
@@ -383,7 +389,9 @@ export function useCreativeChat() {
           };
           setActiveConversation(detail);
           setActiveCategory(detail.categoryHint);
-          setExecutionMode(detail.mode ?? "live");
+          const restoredMode = detail.mode ?? "live";
+          executionModeRef.current = restoredMode;
+          setExecutionMode(restoredMode);
           setLiveProvider(detail.provider ?? "auto");
         })
         .catch(() => {
@@ -810,6 +818,7 @@ export function useCreativeChat() {
       setIsStreaming(false);
       setActionError(null);
       if (modeOverride) {
+        executionModeRef.current = modeOverride;
         setExecutionMode(modeOverride);
       }
       activeCategoryRef.current = category;
@@ -871,6 +880,7 @@ export function useCreativeChat() {
       streamAbortRef.current?.abort();
       setIsStreaming(false);
       setActionError(null);
+      executionModeRef.current = "demo";
       setExecutionMode("demo");
       if (category) {
         activeCategoryRef.current = category;
@@ -892,6 +902,7 @@ export function useCreativeChat() {
       streamAbortRef.current?.abort();
       setIsStreaming(false);
       setActionError(null);
+      executionModeRef.current = "live";
       setExecutionMode("live");
       if (category) {
         activeCategoryRef.current = category;
@@ -927,7 +938,9 @@ export function useCreativeChat() {
         };
         setActiveConversation(detail);
         setActiveCategory(detail.categoryHint);
-        setExecutionMode(detail.mode ?? "live");
+        const selectedMode = detail.mode ?? "live";
+        executionModeRef.current = selectedMode;
+        setExecutionMode(selectedMode);
         setLiveProvider(detail.provider ?? "auto");
         updatePendingAttachments([]);
         saveActiveConversationId(detail.id);
@@ -1045,10 +1058,11 @@ export function useCreativeChat() {
 
         if (!targetConversation) {
           const initialCategory = activeCategoryRef.current;
+          const requestedMode = executionModeRef.current;
           const created = await createConversation({
             categoryHint: initialCategory,
-            mode: executionMode,
-            ...(executionMode === "live" && liveProvider !== "auto"
+            mode: requestedMode,
+            ...(requestedMode === "live" && liveProvider !== "auto"
               ? { provider: liveProvider }
               : {}),
           });
@@ -1076,7 +1090,9 @@ export function useCreativeChat() {
 
           activeConversationRef.current = targetConversation;
           setActiveConversation(targetConversation);
-          setExecutionMode(created.mode ?? executionMode);
+          const createdMode = created.mode ?? requestedMode;
+          executionModeRef.current = createdMode;
+          setExecutionMode(createdMode);
           saveActiveConversationId(created.id);
 
           if (latestCategory !== created.categoryHint) {
@@ -1257,17 +1273,34 @@ export function useCreativeChat() {
         const aspectRatio = selectedRatio === "auto" ? undefined : selectedRatio;
 
         let targetConversation = activeConversationRef.current ?? activeConversation;
+        const requestedMode = executionModeRef.current;
+        if (
+          targetConversation &&
+          targetConversation.mode &&
+          targetConversation.mode !== requestedMode
+        ) {
+          setActionError(
+            `Active session is in ${targetConversation.mode === "demo" ? "Demo" : "Live"} Mode, which does not match the selected ${requestedMode === "demo" ? "Demo" : "Live"} Mode. Start a new session before sending.`,
+          );
+          return false;
+        }
         if (!targetConversation) {
           try {
             const createCategory = activeCategoryRef.current;
             const created = await createConversation({
               categoryHint: createCategory,
-              mode: executionMode,
-              ...(executionMode === "live" && liveProvider !== "auto"
+              mode: requestedMode,
+              ...(requestedMode === "live" && liveProvider !== "auto"
                 ? { provider: liveProvider }
                 : {}),
             });
             if (sessionEpochRef.current !== submitEpoch) {
+              return false;
+            }
+            if (created.mode && created.mode !== requestedMode) {
+              setActionError(
+                `Server returned a ${created.mode === "demo" ? "Demo" : "Live"} Mode session instead of ${requestedMode === "demo" ? "Demo" : "Live"} Mode. Prompt was not submitted.`,
+              );
               return false;
             }
             lastConfirmedCategoryRef.current = {
@@ -1277,7 +1310,9 @@ export function useCreativeChat() {
             targetConversation = created;
             activeConversationRef.current = targetConversation;
             setActiveConversation(targetConversation);
-            setExecutionMode(targetConversation.mode ?? executionMode);
+            const createdMode = targetConversation.mode ?? requestedMode;
+            executionModeRef.current = createdMode;
+            setExecutionMode(createdMode);
             saveActiveConversationId(targetConversation.id);
           } catch (err) {
             if (sessionEpochRef.current === submitEpoch) {
@@ -1290,6 +1325,7 @@ export function useCreativeChat() {
             return false;
           }
         }
+        const effectiveSendMode: ExecutionMode = targetConversation.mode ?? requestedMode;
 
         if (!overrideAttachments && activeAttachments.length > 0) {
           updatePendingAttachments([]);
@@ -1344,7 +1380,7 @@ export function useCreativeChat() {
               !health.cloudflareConfigured &&
               Boolean(health.falConfigured)));
         const selectedFalModel =
-          targetConversation.mode !== "demo" && !hasVideoAttachments
+          effectiveSendMode !== "demo" && !hasVideoAttachments
             ? hasImageAttachments
               ? falEditModel
               : isFalTextTurn
@@ -1387,7 +1423,8 @@ export function useCreativeChat() {
               aspectRatio,
               askWhenAmbiguous: settings.askWhenAmbiguous,
               reviewBeforeGenerating: settings.reviewBeforeGenerating,
-              ...(targetConversation.mode !== "demo" ? { provider: liveProvider } : {}),
+              mode: effectiveSendMode,
+              ...(effectiveSendMode !== "demo" ? { provider: liveProvider } : {}),
               ...(selectedFalModel ? { falModel: selectedFalModel } : {}),
               ...(activeAttachments.length > 0
                 ? {

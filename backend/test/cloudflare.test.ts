@@ -696,3 +696,244 @@ test("Video generation never routes to Cloudflare, fal Agent SDK stays intact, a
     },
   );
 });
+
+test("Demo Mode enforces server-side isolation: zero provider calls, mode mismatch rejection, local samples, and live error fidelity", async () => {
+  let cloudflareCalls = 0;
+  let falConversationCalls = 0;
+  let falResponseCalls = 0;
+  let shouldFailCloudflare = false;
+
+  await withCloudflareServer(
+    {
+      accountId: "cf_acct_demo_iso",
+      apiToken: "cf_tok_demo_iso",
+      cfFetch: async () => {
+        cloudflareCalls += 1;
+        if (shouldFailCloudflare) {
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ message: "Internal Cloudflare failure" }] }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ success: true, result: { image: VALID_PNG_BASE64 } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      agentOverrides: {
+        conversations: {
+          create: async () => {
+            falConversationCalls += 1;
+            return { id: "fal_conv_should_not_run", title: null, active_response_ids: [] };
+          },
+        } as unknown as AgentClient["conversations"],
+        responses: {
+          create: async () => {
+            falResponseCalls += 1;
+            throw new Error("fal should never be called in Demo Mode");
+          },
+        } as unknown as AgentClient["responses"],
+      },
+    },
+    async (baseUrl, store, user) => {
+      // 1. Creating a Demo Mode conversation forces neutral provider and makes zero provider calls
+      const demoConvRes = await fetch(`${baseUrl}/api/conversations`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ categoryHint: "image", mode: "demo", provider: "cloudflare" }),
+      });
+      assert.equal(demoConvRes.status, 201);
+      const { conversation: demoConv } = (await demoConvRes.json()) as {
+        conversation: { id: string; mode: string; provider: string };
+      };
+      assert.equal(demoConv.mode, "demo");
+      assert.equal(demoConv.provider, "auto");
+      assert.equal(cloudflareCalls, 0);
+      assert.equal(falConversationCalls, 0);
+      assert.equal(falResponseCalls, 0);
+
+      // 2. Demo Mode message completes simulated approval -> local sample tagged isDemo=true, provider="demo"
+      const demoMsgRes = await fetch(`${baseUrl}/api/conversations/${demoConv.id}/messages`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Studio ceramic mug on travertine",
+          mode: "demo",
+          askWhenAmbiguous: false,
+        }),
+      });
+      assert.equal(demoMsgRes.status, 200);
+      const demoInitialFrames = parseSseFrames(await demoMsgRes.text());
+      const demoPlanSnap = demoInitialFrames[demoInitialFrames.length - 1].data.snapshot as {
+        responseId: string;
+        status: string;
+        isDemo: boolean;
+        provider: string;
+        pendingInputs: Array<{ id: string; kind: string; status: string }>;
+      };
+      assert.equal(demoPlanSnap.isDemo, true);
+      assert.equal(demoPlanSnap.provider, "demo");
+      let demoDone: {
+        status: string;
+        isDemo: boolean;
+        provider: string;
+        outputText: string;
+        artifacts: Array<{ isDemoSample: boolean; files: Array<{ url: string }> }>;
+      };
+      if (demoPlanSnap.status === "incomplete" && demoPlanSnap.pendingInputs[0]) {
+        const approveRes = await fetch(
+          `${baseUrl}/api/responses/${demoPlanSnap.responseId}/answer`,
+          {
+            method: "POST",
+            headers: { ...user.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              inputRequestId: demoPlanSnap.pendingInputs[0].id,
+              answer: { kind: "approval", decision: "approve" },
+            }),
+          },
+        );
+        assert.equal(approveRes.status, 200);
+        const approvedFrames = parseSseFrames(await approveRes.text());
+        demoDone = approvedFrames[approvedFrames.length - 1].data.snapshot as typeof demoDone;
+      } else {
+        demoDone = demoPlanSnap as unknown as typeof demoDone;
+      }
+      assert.equal(demoDone.status, "completed");
+      assert.equal(demoDone.isDemo, true);
+      assert.equal(demoDone.provider, "demo");
+      assert.equal(demoDone.artifacts[0].isDemoSample, true);
+      assert.match(demoDone.artifacts[0].files[0].url, /^\/api\/demo\/assets\//);
+      assert.match(demoDone.outputText, /not generated via fal\.ai or Cloudflare Workers AI/i);
+      assert.equal(cloudflareCalls, 0);
+      assert.equal(falConversationCalls, 0);
+      assert.equal(falResponseCalls, 0);
+
+      // 3. Explicit provider/falModel overrides are rejected in Demo Mode
+      for (const override of [
+        { provider: "cloudflare" },
+        { provider: "fal" },
+        { falModel: "fal-ai/flux/schnell" },
+      ]) {
+        const res = await fetch(`${baseUrl}/api/conversations/${demoConv.id}/messages`, {
+          method: "POST",
+          headers: { ...user.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: "Override attempt", mode: "demo", ...override }),
+        });
+        assert.equal(res.status, 400);
+        const json = (await res.json()) as { error: { code: string } };
+        assert.equal(json.error.code, "DEMO_PROVIDER_NOT_ALLOWED");
+      }
+
+      // 4. Mode mismatch rejected on both demo and live conversations with zero provider calls
+      const mismatchOnDemo = await fetch(`${baseUrl}/api/conversations/${demoConv.id}/messages`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Live request on demo conv", mode: "live" }),
+      });
+      assert.equal(mismatchOnDemo.status, 409);
+      assert.equal(((await mismatchOnDemo.json()) as { error: { code: string } }).error.code, "MODE_MISMATCH");
+
+      const liveConvRes = await fetch(`${baseUrl}/api/conversations`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ categoryHint: "image", mode: "live", provider: "cloudflare" }),
+      });
+      assert.equal(liveConvRes.status, 201);
+      const { conversation: liveConv } = (await liveConvRes.json()) as {
+        conversation: { id: string; mode: string; provider: string };
+      };
+      assert.equal(liveConv.mode, "live");
+      assert.equal(liveConv.provider, "cloudflare");
+
+      const mismatchOnLive = await fetch(`${baseUrl}/api/conversations/${liveConv.id}/messages`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Demo UI calling live conv", mode: "demo" }),
+      });
+      assert.equal(mismatchOnLive.status, 409);
+      assert.equal(((await mismatchOnLive.json()) as { error: { code: string } }).error.code, "MODE_MISMATCH");
+      assert.equal(cloudflareCalls, 0);
+      assert.equal(falConversationCalls, 0);
+      assert.equal(falResponseCalls, 0);
+
+      // 5. Attaching a live cf_art_* artifact inside Demo Mode is rejected
+      await store.upsertArtifact(demoConv.id, user.userId, {
+        id: "cf_art_cross_mode",
+        kind: "media",
+        mediaType: "image",
+        producedBy: CLOUDFLARE_IMAGE_MODEL,
+        isDemoSample: false,
+        files: [
+          {
+            role: "primary",
+            url: `/api/media/assets/${demoConv.id}/cf_art_cross_mode/0`,
+            mimeType: "image/png",
+            urlExpiresAt: null,
+          },
+        ],
+      });
+      const badAttachRes = await fetch(`${baseUrl}/api/conversations/${demoConv.id}/messages`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Try attaching live asset in demo",
+          mode: "demo",
+          attachments: [{ kind: "artifact", id: "cf_art_cross_mode", fileIndex: 0 }],
+        }),
+      });
+      assert.equal(badAttachRes.status, 400);
+      assert.equal(
+        ((await badAttachRes.json()) as { error: { code: string } }).error.code,
+        "INVALID_ATTACHMENT",
+      );
+      assert.equal(cloudflareCalls, 0);
+
+      // 6. Live Mode still routes to Cloudflare and labels result as live (isDemo=false, provider="cloudflare")
+      const liveOkRes = await fetch(`${baseUrl}/api/conversations/${liveConv.id}/messages`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Neon lighthouse", mode: "live", provider: "cloudflare" }),
+      });
+      assert.equal(liveOkRes.status, 200);
+      const liveOkFrames = parseSseFrames(await liveOkRes.text());
+      const liveOkDone = liveOkFrames[liveOkFrames.length - 1].data.snapshot as {
+        status: string;
+        isDemo: boolean;
+        provider: string;
+        outputText: string;
+        artifacts: Array<{ isDemoSample: boolean }>;
+      };
+      assert.equal(liveOkDone.status, "completed");
+      assert.equal(liveOkDone.isDemo, false);
+      assert.equal(liveOkDone.provider, "cloudflare");
+      assert.equal(liveOkDone.artifacts[0].isDemoSample, false);
+      assert.match(liveOkDone.outputText, /Generated image using Cloudflare Workers AI/);
+      assert.equal(cloudflareCalls, 1);
+      assert.equal(falConversationCalls, 0);
+      assert.equal(falResponseCalls, 0);
+
+      // 7. Live provider failure stays failed with isDemo=false (never mislabelled as demo)
+      shouldFailCloudflare = true;
+      const liveFailRes = await fetch(`${baseUrl}/api/conversations/${liveConv.id}/messages`, {
+        method: "POST",
+        headers: { ...user.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Failing live request", mode: "live", provider: "cloudflare" }),
+      });
+      assert.equal(liveFailRes.status, 200);
+      const liveFailFrames = parseSseFrames(await liveFailRes.text());
+      const liveFailDone = liveFailFrames[liveFailFrames.length - 1].data.snapshot as {
+        status: string;
+        isDemo: boolean;
+        provider: string;
+        artifacts: unknown[];
+      };
+      assert.equal(liveFailDone.status, "failed");
+      assert.equal(liveFailDone.isDemo, false);
+      assert.equal(liveFailDone.provider, "cloudflare");
+      assert.equal(liveFailDone.artifacts.length, 0);
+      assert.equal(cloudflareCalls, 2);
+      assert.equal(falConversationCalls, 0);
+      assert.equal(falResponseCalls, 0);
+    },
+  );
+});

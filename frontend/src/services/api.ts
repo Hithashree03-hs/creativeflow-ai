@@ -497,6 +497,7 @@ export async function sendMessageStream(
     aspectRatio?: AspectRatioPreference;
     askWhenAmbiguous?: boolean;
     reviewBeforeGenerating?: boolean;
+    mode?: ExecutionMode;
     provider?: LiveProvider;
     falModel?: string;
     attachments?: AttachmentRef[];

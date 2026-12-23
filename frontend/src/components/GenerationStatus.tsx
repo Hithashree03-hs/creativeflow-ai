@@ -132,15 +132,25 @@ export function GenerationStatus({
   onCancel,
   onReconnect,
 }: GenerationStatusProps) {
-  const isDemo = Boolean(snapshot?.isDemo || isDemoConversation);
   const isCloudflare = Boolean(
     snapshot?.provider === "cloudflare" ||
       snapshot?.operations.some((op) => op.kind === "cloudflare.image_generation"),
   );
+  const isExplicitLiveSnapshot = Boolean(
+    snapshot && (snapshot.isDemo === false || isCloudflare || snapshot.provider === "fal"),
+  );
+  const isDemo = isExplicitLiveSnapshot ? false : Boolean(snapshot?.isDemo || isDemoConversation);
   const isDirectFalEdit = Boolean(
     !isDemo &&
       !isCloudflare &&
       snapshot?.operations.some((op) => op.kind === "fal.image_edit"),
+  );
+  const isFalAgentLive = Boolean(
+    !isDemo &&
+      !isCloudflare &&
+      !isDirectFalEdit &&
+      snapshot &&
+      (snapshot.provider === "fal" || isExplicitLiveSnapshot),
   );
   const canCancel = Boolean(
     snapshot && !snapshot.stopped && isStreaming && !hasError && onCancel,
@@ -167,11 +177,15 @@ export function GenerationStatus({
             </span>
           ) : isCloudflare ? (
             <span className="inline-flex items-center rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
-              Cloudflare Workers AI
+              Live · Cloudflare Workers AI
             </span>
           ) : isDirectFalEdit ? (
             <span className="inline-flex items-center rounded-full border border-violet-400/30 bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200">
-              Direct fal Edit Endpoint
+              Live · Direct fal Edit Endpoint
+            </span>
+          ) : isFalAgentLive ? (
+            <span className="inline-flex items-center rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+              Live · fal Agent SDK
             </span>
           ) : null}
         </div>

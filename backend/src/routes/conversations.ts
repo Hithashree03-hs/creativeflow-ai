@@ -58,6 +58,7 @@ export const sendMessageSchema = z.object({
   aspectRatio: z.enum(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"]).optional(),
   askWhenAmbiguous: z.boolean().optional(),
   reviewBeforeGenerating: z.boolean().optional(),
+  mode: z.enum(["live", "demo"]).optional(),
   provider: z.enum(["auto", "cloudflare", "fal"]).optional(),
   falModel: z.string().trim().min(1).max(120).optional(),
   attachments: z.array(attachmentRefSchema).max(MAX_MESSAGE_ATTACHMENTS).optional(),
@@ -216,7 +217,8 @@ export function createConversationsRouter(options: ConversationsRouterOptions) {
         title: body.title,
         categoryHint: body.categoryHint,
         mode: body.mode,
-        provider: body.provider,
+        // Demo Mode never routes to Cloudflare or fal; persist neutral provider.
+        provider: body.mode === "demo" ? "auto" : body.provider,
         falConversationId,
       });
 
@@ -464,6 +466,28 @@ export function createConversationsRouter(options: ConversationsRouterOptions) {
       let pendingReservationId: string | null = null;
 
       try {
+        // Server-side mode enforcement: never execute a live provider turn when the
+        // caller thinks it is in Demo Mode, and never silently mix modes on a conversation.
+        if (body.mode !== undefined && body.mode !== conversation.mode) {
+          throw new HttpError(
+            409,
+            "MODE_MISMATCH",
+            `Requested mode (${body.mode}) does not match this conversation's mode (${conversation.mode}). Start a new session in the desired mode.`,
+          );
+        }
+        if (
+          conversation.mode === "demo" &&
+          (body.provider === "cloudflare" ||
+            body.provider === "fal" ||
+            Boolean(body.falModel))
+        ) {
+          throw new HttpError(
+            400,
+            "DEMO_PROVIDER_NOT_ALLOWED",
+            "Demo Mode uses locally bundled simulated samples only and cannot call Cloudflare Workers AI or fal.ai.",
+          );
+        }
+
         const attachmentRefs = body.attachments ?? [];
         const resolvedAttachments: ResolvedTurnAttachment[] = [];
         const messageAttachments: MessageAttachment[] = [];
@@ -518,6 +542,13 @@ export function createConversationsRouter(options: ConversationsRouterOptions) {
                 "Referenced artifact file was not found.",
               );
             }
+            if (conversation.mode === "demo" && (artifact.id.startsWith("cf_art_") || !artifact.isDemoSample)) {
+              throw new HttpError(
+                400,
+                "INVALID_ATTACHMENT",
+                "Live provider assets cannot be attached inside Demo Mode. Switch to Live Mode or use a Demo Sample asset.",
+              );
+            }
             if (conversation.mode !== "demo" && artifact.isDemoSample) {
               throw new HttpError(
                 400,
@@ -530,13 +561,16 @@ export function createConversationsRouter(options: ConversationsRouterOptions) {
               artifact.mediaType === "video" || file.mimeType.startsWith("video/")
                 ? "video"
                 : "image";
-            const cfMemoryAsset = cloudflareService?.resolveGeneratedAsset(
-              conversation.id,
-              artifact.id,
-              ref.fileIndex,
-            );
+            const cfMemoryAsset =
+              conversation.mode === "demo"
+                ? undefined
+                : cloudflareService?.resolveGeneratedAsset(
+                    conversation.id,
+                    artifact.id,
+                    ref.fileIndex,
+                  );
             const cfDbAsset =
-              !cfMemoryAsset && artifact.id.startsWith("cf_art_")
+              conversation.mode !== "demo" && !cfMemoryAsset && artifact.id.startsWith("cf_art_")
                 ? await store.getGeneratedAsset(conversation.id, user.id, artifact.id, ref.fileIndex)
                 : undefined;
             const cfAsset = cfMemoryAsset ?? cfDbAsset;
@@ -813,7 +847,7 @@ export function createConversationsRouter(options: ConversationsRouterOptions) {
           mediaSigner,
           agentService: activeService,
           demoAgentService,
-          cloudflareService,
+          cloudflareService: conversation.mode === "demo" ? null : cloudflareService,
           conversationId: conversation.id,
           assistantMessageId,
           initialSnapshot,

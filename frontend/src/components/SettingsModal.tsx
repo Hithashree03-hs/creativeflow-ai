@@ -172,11 +172,23 @@ export function SettingsModal({
 
           {health?.demoAvailable ? (
             <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs">
-              <p className="font-medium text-zinc-300">Execution Mode</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-medium text-zinc-300">Execution Mode</p>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    executionMode === "demo"
+                      ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-200"
+                      : "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                  }`}
+                >
+                  {executionMode === "demo" ? "Active: Demo Mode" : "Active: Live Mode"}
+                </span>
+              </div>
               <p className="text-[11px] text-zinc-400">
-                Live Mode executes real requests via <code className="text-zinc-300">@fal-ai/client</code>.
-                Demo Mode starts an isolated simulated session with locally bundled samples and
-                never fakes fal.ai auth.
+                Live Mode executes real requests via Cloudflare Workers AI or{" "}
+                <code className="text-zinc-300">@fal-ai/client</code>. Demo Mode starts a new
+                isolated simulated session with locally bundled samples without calling Cloudflare
+                Workers AI or fal.ai, and never fakes fal.ai auth.
               </p>
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button

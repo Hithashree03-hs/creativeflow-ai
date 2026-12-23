@@ -1700,7 +1700,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     fireEvent.click(screen.getByLabelText("Send prompt"));
 
     expect(await screen.findByText("Styled uploaded sketch.")).toBeInTheDocument();
-    expect(screen.getByText("Direct fal Edit Endpoint")).toBeInTheDocument();
+    expect(screen.getByText("Live · Direct fal Edit Endpoint")).toBeInTheDocument();
     expect(sentPayloads[0]).toMatchObject({
       prompt: "Turn this sketch into a photorealistic ceramic mug",
       falModel: "google/nano-banana-2.1/edit",
@@ -5615,7 +5615,7 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       expect(screen.queryByText("Private Evaluator Studio Sign In")).not.toBeInTheDocument();
 
       // 4. Demo Mode remains accessible immediately when fal returns 401
-      fireEvent.click(screen.getByRole("button", { name: /^Demo Mode$/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Switch to Demo Mode/i }));
       expect(await screen.findByText("Demo Mode (Simulated Studio Workflow)")).toBeInTheDocument();
       expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("eval_token_fal_401");
 
@@ -5641,5 +5641,385 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     } finally {
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  it("clearly distinguishes Demo Mode from Live Mode, sends mode on messages, and never renders Demo badges for live provider results or errors", async () => {
+    const demoConvId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const liveConvId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const mixedConvId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const createdPayloads: Array<{ mode?: string; provider?: string }> = [];
+    const messagePayloads: Array<{ convId: string; mode?: string; provider?: string; falModel?: string }> = [];
+    let liveAttempt = 0;
+
+    stubAuthenticatedFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/health") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          cloudflareModel: "@cf/black-forest-labs/flux-1-schnell",
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent") && method === "GET") {
+        return jsonResponse({ authenticated: true, service: "fal-agent-sdk" });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({
+          conversations: [
+            {
+              id: mixedConvId,
+              mode: "demo",
+              provider: "auto",
+              falConversationId: "demo_conv_mixed",
+              title: "Mixed Snapshot Safety",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 2,
+              lastMessagePreview: "Live snapshot guard",
+              activeResponseId: null,
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { mode?: string; provider?: string };
+        createdPayloads.push(body);
+        const isDemo = body.mode === "demo";
+        return jsonResponse({
+          conversation: {
+            id: isDemo ? demoConvId : liveConvId,
+            mode: isDemo ? "demo" : "live",
+            provider: isDemo ? "auto" : (body.provider ?? "auto"),
+            falConversationId: isDemo ? "demo_conv_mode_test" : "cf_conv_mode_test",
+            title: isDemo ? "Demo Check" : "Live Check",
+            categoryHint: "image",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [],
+          },
+        });
+      }
+      if (url.includes(`/api/conversations/${mixedConvId}`) && method === "GET") {
+        return jsonResponse({
+          conversation: {
+            id: mixedConvId,
+            mode: "demo",
+            provider: "auto",
+            falConversationId: "demo_conv_mixed",
+            title: "Mixed Snapshot Safety",
+            categoryHint: "image",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [
+              { id: "m_u_1", role: "user", text: "Check badge", createdAt: new Date().toISOString() },
+              {
+                id: "m_a_1",
+                role: "assistant",
+                text: "Generated image using Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).",
+                createdAt: new Date().toISOString(),
+                responseId: "cf_resp_mixed",
+                snapshot: {
+                  responseId: "cf_resp_mixed",
+                  conversationId: mixedConvId,
+                  falConversationId: "cf_conv_mixed",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText: "Generated image using Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).",
+                  planSummary: null,
+                  operations: [
+                    {
+                      id: "cf_op_mixed",
+                      kind: "cloudflare.image_generation",
+                      name: "@cf/black-forest-labs/flux-1-schnell",
+                      status: "completed",
+                      artifactIds: ["cf_art_mixed"],
+                      error: null,
+                    },
+                  ],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "cf_art_mixed",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "@cf/black-forest-labs/flux-1-schnell",
+                      isDemoSample: false,
+                      files: [
+                        {
+                          role: "primary",
+                          url: `/api/media/assets/${mixedConvId}/cf_art_mixed/0`,
+                          mimeType: "image/png",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["cf_art_mixed"],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: false,
+                  provider: "cloudflare",
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith(`/api/conversations/${demoConvId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          prompt: string;
+          mode?: string;
+          provider?: string;
+          falModel?: string;
+        };
+        messagePayloads.push({ convId: demoConvId, mode: body.mode, provider: body.provider, falModel: body.falModel });
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: demoConvId,
+                falConversationId: "demo_conv_mode_test",
+                title: "Demo Check",
+                userMessage: { id: "u_d_1", role: "user", text: body.prompt, createdAt: new Date().toISOString() },
+                assistantMessageId: "a_d_1",
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: "a_d_1",
+                snapshot: {
+                  responseId: "demo_resp_1",
+                  conversationId: demoConvId,
+                  falConversationId: "demo_conv_mode_test",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 2,
+                  outputText:
+                    'Demo Mode (Simulated Preview): Workflow completed for "Ceramic mug". Shown below is a locally bundled Demo Sample image (not generated via fal.ai or Cloudflare Workers AI).',
+                  planSummary: null,
+                  operations: [
+                    {
+                      id: "demo_op_1",
+                      kind: "demo.simulation",
+                      name: "Demo Studio Stage",
+                      status: "completed",
+                      artifactIds: ["demo_art_1"],
+                      error: null,
+                    },
+                  ],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "demo_art_1",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "Demo Sample · Studio Product Photo",
+                      isDemoSample: true,
+                      files: [
+                        {
+                          role: "primary",
+                          url: "/api/demo/assets/studio-mug",
+                          mimeType: "image/png",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["demo_art_1"],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: true,
+                  provider: "demo",
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      if (url.endsWith(`/api/conversations/${liveConvId}/messages`) && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          prompt: string;
+          mode?: string;
+          provider?: string;
+          falModel?: string;
+        };
+        messagePayloads.push({ convId: liveConvId, mode: body.mode, provider: body.provider, falModel: body.falModel });
+        liveAttempt += 1;
+        const isFailure = liveAttempt === 1;
+        return new Response(
+          createSseStream([
+            {
+              event: "conversation",
+              data: {
+                conversationId: liveConvId,
+                falConversationId: "cf_conv_mode_test",
+                title: "Live Check",
+                userMessage: { id: `u_l_${liveAttempt}`, role: "user", text: body.prompt, createdAt: new Date().toISOString() },
+                assistantMessageId: `a_l_${liveAttempt}`,
+              },
+            },
+            {
+              event: "done",
+              data: {
+                assistantMessageId: `a_l_${liveAttempt}`,
+                snapshot: isFailure
+                  ? {
+                      responseId: "cf_resp_err",
+                      conversationId: liveConvId,
+                      falConversationId: "cf_conv_mode_test",
+                      status: "failed",
+                      phase: "finished",
+                      sequenceNumber: 2,
+                      outputText: null,
+                      planSummary: null,
+                      operations: [
+                        {
+                          id: "cf_op_err",
+                          kind: "cloudflare.image_generation",
+                          name: "@cf/black-forest-labs/flux-1-schnell",
+                          status: "failed",
+                          artifactIds: [],
+                          error: { code: "CLOUDFLARE_HTTP_ERROR", message: "Cloudflare upstream error (HTTP 500)." },
+                        },
+                      ],
+                      activities: [],
+                      artifacts: [],
+                      finalArtifactIds: [],
+                      pendingInputs: [],
+                      error: { code: "CLOUDFLARE_HTTP_ERROR", message: "Cloudflare upstream error (HTTP 500)." },
+                      isDemo: false,
+                      provider: "cloudflare",
+                      stopped: true,
+                      terminal: true,
+                    }
+                  : {
+                      responseId: "cf_resp_ok",
+                      conversationId: liveConvId,
+                      falConversationId: "cf_conv_mode_test",
+                      status: "completed",
+                      phase: "finished",
+                      sequenceNumber: 2,
+                      outputText: "Generated image using Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).",
+                      planSummary: null,
+                      operations: [
+                        {
+                          id: "cf_op_ok",
+                          kind: "cloudflare.image_generation",
+                          name: "@cf/black-forest-labs/flux-1-schnell",
+                          status: "completed",
+                          artifactIds: ["cf_art_ok"],
+                          error: null,
+                        },
+                      ],
+                      activities: [],
+                      artifacts: [
+                        {
+                          id: "cf_art_ok",
+                          kind: "media",
+                          mediaType: "image",
+                          producedBy: "@cf/black-forest-labs/flux-1-schnell",
+                          isDemoSample: false,
+                          files: [
+                            {
+                              role: "primary",
+                              url: `/api/media/assets/${liveConvId}/cf_art_ok/0`,
+                              mimeType: "image/png",
+                              urlExpiresAt: null,
+                            },
+                          ],
+                        },
+                      ],
+                      finalArtifactIds: ["cf_art_ok"],
+                      pendingInputs: [],
+                      error: null,
+                      isDemo: false,
+                      provider: "cloudflare",
+                      stopped: true,
+                      terminal: true,
+                    },
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    render(<App />);
+
+    // 1. Live Mode header is unmistakably labelled Live with an explicit "Switch to Demo Mode" button
+    expect(await screen.findByText("Cloudflare · flux-1-schnell")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Switch to Demo Mode" })).toBeInTheDocument();
+    expect(screen.queryByText("Demo Mode (Simulated)")).not.toBeInTheDocument();
+
+    // 2. Switching to Demo Mode updates header, composer, Settings indicator, and sends mode="demo" without provider/falModel
+    fireEvent.click(screen.getByRole("button", { name: "Switch to Demo Mode" }));
+    expect((await screen.findAllByText("Demo Mode (Simulated)")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Demo Mode · Simulated (no Cloudflare or fal calls)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Settings"));
+    expect(await screen.findByText("Active: Demo Mode")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    fireEvent.change(screen.getByLabelText("Creative prompt"), {
+      target: { value: "Ceramic mug" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Demo Simulation")).toBeInTheDocument();
+    expect(
+      screen.getByText(/not generated via fal\.ai or Cloudflare Workers AI/i),
+    ).toBeInTheDocument();
+    expect(createdPayloads[0]?.mode).toBe("demo");
+    expect(messagePayloads[0]).toEqual({
+      convId: demoConvId,
+      mode: "demo",
+      provider: undefined,
+      falModel: undefined,
+    });
+
+    // 3. Even if a live provider snapshot appears inside a demo conversation, never label it Demo Simulation
+    fireEvent.click(screen.getByText("Mixed Snapshot Safety"));
+    expect(await screen.findByText("Live · Cloudflare Workers AI")).toBeInTheDocument();
+    expect(screen.queryByText("Demo Simulation")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Image" })).toBeInTheDocument();
+
+    // 4. Switching to Live Mode shows Live · Cloudflare Workers AI for both error and success (never Demo Simulation)
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Live Mode/i }));
+    fireEvent.change(await screen.findByLabelText("Creative prompt"), {
+      target: { value: "Sunset ocean" },
+    });
+    fireEvent.click(screen.getByLabelText("Send prompt"));
+    expect(await screen.findByText("Cloudflare upstream error (HTTP 500).")).toBeInTheDocument();
+    expect(screen.getByText("Live · Cloudflare Workers AI")).toBeInTheDocument();
+    expect(screen.queryByText("Demo Simulation")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    expect(
+      await screen.findByText(
+        "Generated image using Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell).",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Live · Cloudflare Workers AI").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Demo Simulation")).not.toBeInTheDocument();
+    expect(createdPayloads[1]?.mode).toBe("live");
+    expect(messagePayloads[1]).toMatchObject({ convId: liveConvId, mode: "live", provider: "auto" });
   });
 });

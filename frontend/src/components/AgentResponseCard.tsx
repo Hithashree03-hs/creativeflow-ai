@@ -34,6 +34,15 @@ export function AgentResponseCard({
   onUseArtifactAsInput,
 }: AgentResponseCardProps) {
   const snapshot = message.snapshot;
+  const isExplicitLiveSnapshot = Boolean(
+    snapshot &&
+      (snapshot.isDemo === false ||
+        snapshot.provider === "cloudflare" ||
+        snapshot.provider === "fal"),
+  );
+  const isDemoResult = isExplicitLiveSnapshot
+    ? false
+    : Boolean(snapshot?.isDemo || isDemoConversation);
   const responseId = snapshot?.responseId ?? message.responseId;
   const errorMessage =
     message.clientError?.message ??
@@ -106,7 +115,7 @@ export function AgentResponseCard({
                 key={artifact.id}
                 conversationId={conversationId}
                 artifact={artifact}
-                isDemoConversation={isDemoConversation}
+                isDemoConversation={isDemoResult}
                 onRetryTurn={() => void onRetryTurn(message)}
                 onUseAsInput={onUseArtifactAsInput}
               />

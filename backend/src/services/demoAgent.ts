@@ -352,7 +352,7 @@ function buildPlanSummary(run: DemoRunState): string {
       : null;
 
   return [
-    `Mode: Explicit Demo Mode (simulated studio workflow — no fal.ai model inference)`,
+    `Mode: Explicit Demo Mode (simulated studio workflow — no Cloudflare Workers AI or fal.ai inference)`,
     `Brief: "${run.prompt}"`,
     ...(attachmentLine ? [attachmentLine] : []),
     `Category: ${categoryLabel}`,
@@ -523,6 +523,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
       ...patch,
       sequenceNumber: run.snapshot.sequenceNumber + 1,
       isDemo: true,
+      provider: "demo",
     };
     if (run.snapshot.terminal && run.finishedAt === undefined) {
       run.finishedAt = Date.now();
@@ -577,16 +578,16 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
 
     if (isGenericFallback) {
       if (asset.isNeutralPlaceholder) {
-        return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a neutral Demo Mode placeholder instead of an unrelated sample (not newly generated via fal.ai).${attachmentNotice}`;
+        return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a neutral Demo Mode placeholder instead of an unrelated sample (not newly generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
       }
-      return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai).${attachmentNotice}`;
+      return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
     }
 
     if (matchTier === "partial") {
-      return `${turnPrefix}: Workflow completed for "${run.prompt}" (${categoryLabel}). Shown below is the closest matching locally bundled Demo Sample ${mediaWord} based on ${reason} (not newly generated via fal.ai).${attachmentNotice}`;
+      return `${turnPrefix}: Workflow completed for "${run.prompt}" (${categoryLabel}). Shown below is the closest matching locally bundled Demo Sample ${mediaWord} based on ${reason} (not newly generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
     }
 
-    return `${turnPrefix}: Workflow completed for "${run.prompt}" (${categoryLabel}). Shown below is a locally bundled Demo Sample ${mediaWord} (not generated via fal.ai).${attachmentNotice}`;
+    return `${turnPrefix}: Workflow completed for "${run.prompt}" (${categoryLabel}). Shown below is a locally bundled Demo Sample ${mediaWord} (not generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
   }
 
   async function runGenerationSimulation(run: DemoRunState): Promise<void> {
@@ -866,6 +867,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
         pendingInputs: [],
         error: null,
         isDemo: true,
+        provider: "demo",
         stopped: false,
         terminal: false,
       };

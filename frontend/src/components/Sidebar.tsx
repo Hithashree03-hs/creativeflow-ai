@@ -78,10 +78,10 @@ export function Sidebar({
               <p className="text-sm font-semibold tracking-tight text-zinc-50">CreativeFlow AI</p>
               <p className="text-[11px] text-zinc-400">
                 {executionMode === "demo"
-                  ? "Explicit Demo Mode"
+                  ? "Explicit Demo Mode (Simulated)"
                   : cloudflareConfigured
-                    ? "Cloudflare + fal Studio"
-                    : "Powered by fal Agent SDK"}
+                    ? "Live · Cloudflare + fal"
+                    : "Live · fal Agent SDK"}
               </p>
             </div>
           </div>
@@ -189,7 +189,11 @@ export function Sidebar({
                         <span className="shrink-0 rounded border border-indigo-400/30 bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-indigo-200 uppercase">
                           Demo
                         </span>
-                      ) : null}
+                      ) : (
+                        <span className="shrink-0 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-emerald-300 uppercase">
+                          Live
+                        </span>
+                      )}
                     </button>
                     <button
                       type="button"

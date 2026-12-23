@@ -398,7 +398,11 @@ export function PromptComposer({
                     ) : null}
                   </>
                 )
-              ) : null}
+              ) : (
+                <span className="rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-medium text-indigo-200">
+                  Demo Mode · Simulated (no Cloudflare or fal calls)
+                </span>
+              )}
 
               <span className="hidden text-[11px] text-zinc-500 sm:inline">
                 Enter to send · Shift+Enter for new line

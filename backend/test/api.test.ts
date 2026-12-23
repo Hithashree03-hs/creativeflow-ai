@@ -1723,6 +1723,7 @@ test("General-purpose Demo Mode prompt interpretation handles unseen prompts, sy
       assert.match(done1.artifacts[0].producedBy, /^Generic Demo Sample \(No prompt match\)/);
       assert.match(done1.outputText, /No locally bundled Demo Sample matches/i);
       assert.match(done1.outputText, /not newly generated via fal\.ai/i);
+      assert.doesNotMatch(done1.outputText, /user selected/i);
 
       // Turn 2: Switch subject completely to football match -> selects football-video
       const msg2 = await fetch(`${baseUrl}/api/conversations/${conversation.id}/messages`, {
@@ -1978,6 +1979,12 @@ test("Demo Mode prevents studio-mug fallback across diverse categories, aligns C
         };
         assert.match(planSnap.planSummary ?? "", new RegExp(`Category: ${tc.expectedCategory.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
         assert.match(planSnap.planSummary ?? "", /Neutral Demo Placeholder/);
+        assert.match(
+          planSnap.planSummary ?? "",
+          /No matching bundled Demo Sample was available\. A neutral placeholder is shown instead\./,
+        );
+        assert.doesNotMatch(planSnap.planSummary ?? "", /user selected/i);
+        assert.doesNotMatch(planSnap.planSummary ?? "", /Selected direction:\s*Neutral still image placeholder/i);
         assert.equal(planSnap.pendingInputs[0]?.kind, "approval");
 
         const approveRes = await fetch(`${baseUrl}/api/responses/${planSnap.responseId}/answer`, {
@@ -1992,6 +1999,9 @@ test("Demo Mode prevents studio-mug fallback across diverse categories, aligns C
         const doneFrames = parseSseFrames(await approveRes.text());
         const doneSnap = doneFrames[doneFrames.length - 1].data.snapshot as {
           status: string;
+          isDemo: boolean;
+          provider: string;
+          outputText: string;
           planSummary: string | null;
           artifacts: Array<{
             id: string;
@@ -2005,6 +2015,19 @@ test("Demo Mode prevents studio-mug fallback across diverse categories, aligns C
         };
 
         assert.equal(doneSnap.status, "completed");
+        assert.equal(doneSnap.isDemo, true);
+        assert.equal(doneSnap.provider, "demo");
+        assert.match(
+          doneSnap.outputText,
+          /No matching bundled Demo Sample was available\. A neutral placeholder is shown instead\./,
+        );
+        assert.match(doneSnap.outputText, /not a generated AI image/i);
+        assert.doesNotMatch(doneSnap.outputText, /user selected/i);
+        assert.match(
+          doneSnap.planSummary ?? "",
+          /No matching bundled Demo Sample was available\. A neutral placeholder is shown instead\./,
+        );
+        assert.doesNotMatch(doneSnap.planSummary ?? "", /user selected/i);
         assert.equal(doneSnap.artifacts[0].isDemoSample, true);
         assert.equal(doneSnap.artifacts[0].isDemoPlaceholder, true);
         assert.equal(doneSnap.artifacts[0].demoCategory, tc.expectedCategory);

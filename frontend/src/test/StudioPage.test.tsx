@@ -6022,4 +6022,121 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
     expect(createdPayloads[1]?.mode).toBe("live");
     expect(messagePayloads[1]).toMatchObject({ convId: liveConvId, mode: "live", provider: "auto" });
   });
+
+  it("renders honest missing-sample neutral placeholder wording in both Creative Plan and Demo Preview without implying user selection", async () => {
+    const demoConvId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const fallbackMessage =
+      "No matching bundled Demo Sample was available. A neutral placeholder is shown instead.";
+
+    stubAuthenticatedFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/health") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: false,
+          cloudflareConfigured: false,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({
+          conversations: [
+            {
+              id: demoConvId,
+              mode: "demo",
+              provider: "auto",
+              falConversationId: "demo_conv_fallback_copy",
+              title: "Fallback Copy Check",
+              categoryHint: "image",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 2,
+              lastMessagePreview: fallbackMessage,
+              activeResponseId: null,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/conversations/${demoConvId}`) && method === "GET") {
+        return jsonResponse({
+          conversation: {
+            id: demoConvId,
+            mode: "demo",
+            provider: "auto",
+            falConversationId: "demo_conv_fallback_copy",
+            title: "Fallback Copy Check",
+            categoryHint: "image",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [
+              { id: "m_fb_u", role: "user", text: "Luxury wristwatch", createdAt: new Date().toISOString() },
+              {
+                id: "m_fb_a",
+                role: "assistant",
+                text: "",
+                createdAt: new Date().toISOString(),
+                responseId: "demo_resp_fb",
+                snapshot: {
+                  responseId: "demo_resp_fb",
+                  conversationId: demoConvId,
+                  falConversationId: "demo_conv_fallback_copy",
+                  status: "completed",
+                  phase: "finished",
+                  sequenceNumber: 4,
+                  outputText: `Demo Mode (Simulated Preview): ${fallbackMessage} (Category: Product · Unmatched; not a generated AI image; not generated via fal.ai or Cloudflare Workers AI).`,
+                  planSummary: `Mode: Explicit Demo Mode (simulated studio workflow — no Cloudflare Workers AI or fal.ai inference)\nBrief: "Luxury wristwatch"\nCategory: Product · Unmatched\nFallback: Neutral placeholder (not a generated AI image).\nOutput: Neutral Demo Placeholder · Product · Unmatched — ${fallbackMessage} (Not a generated AI image; not generated via fal.ai or Cloudflare Workers AI.)`,
+                  operations: [],
+                  activities: [],
+                  artifacts: [
+                    {
+                      id: "demo_art_fb",
+                      kind: "media",
+                      mediaType: "image",
+                      producedBy: "Neutral Demo Placeholder · Product · Unmatched",
+                      isDemoSample: true,
+                      isDemoPlaceholder: true,
+                      demoCategory: "Product · Unmatched",
+                      files: [
+                        {
+                          role: "primary",
+                          url: "/api/demo/assets/neutral-placeholder",
+                          mimeType: "image/svg+xml",
+                          urlExpiresAt: null,
+                        },
+                      ],
+                    },
+                  ],
+                  finalArtifactIds: ["demo_art_fb"],
+                  pendingInputs: [],
+                  error: null,
+                  isDemo: true,
+                  provider: "demo",
+                  stopped: true,
+                  terminal: true,
+                },
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByText("Fallback Copy Check"));
+
+    const occurrences = await screen.findAllByText(
+      /No matching bundled Demo Sample was available\. A neutral placeholder is shown instead\./,
+    );
+    expect(occurrences.length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/not a generated AI image/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Neutral Placeholder").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Demo Simulation")).toBeInTheDocument();
+    expect(screen.queryByText(/user selected/i)).not.toBeInTheDocument();
+  });
 });

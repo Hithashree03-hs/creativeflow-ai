@@ -334,14 +334,16 @@ function buildPlanSummary(run: DemoRunState): string {
         ? "Neutral Image Placeholder (SVG preview — no matching bundled sample)"
         : "Sample Still Frame (studio JPEG preview)";
   const directionNotes =
-    run.clarifiedNotes.length > 0
-      ? `Selected direction: ${run.clarifiedNotes.join("; ")}`
-      : "Direction inferred from prompt";
+    isGenericFallback && asset.isNeutralPlaceholder
+      ? "Fallback: Neutral placeholder (not a generated AI image)."
+      : run.clarifiedNotes.length > 0
+        ? `Selected direction: ${run.clarifiedNotes.join("; ")}`
+        : "Direction inferred from prompt";
 
   const outputLine = isGenericFallback
     ? asset.isNeutralPlaceholder
-      ? `Output: Neutral Demo Placeholder (${formatProducedByLabel(asset, matchTier, categoryLabel)} — ${reason}; not newly generated)`
-      : `Output: Generic Demo Sample fallback (${formatProducedByLabel(asset, matchTier, categoryLabel)} — ${reason}; not newly generated)`
+      ? `Output: ${formatProducedByLabel(asset, matchTier, categoryLabel)} — No matching bundled Demo Sample was available. A neutral placeholder is shown instead. (Not a generated AI image; not generated via fal.ai or Cloudflare Workers AI.)`
+      : `Output: Generic Demo Sample fallback (${formatProducedByLabel(asset, matchTier, categoryLabel)} — ${reason}; not newly generated via fal.ai or Cloudflare Workers AI)`
     : matchTier === "partial"
       ? `Output: Closest locally bundled ${asset.producedByLabel} (Category: ${categoryLabel} — ${reason}; thematic demo preview, not newly generated)`
       : `Output: Locally bundled ${asset.producedByLabel} (Category: ${categoryLabel} — ${reason})`;
@@ -578,7 +580,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
 
     if (isGenericFallback) {
       if (asset.isNeutralPlaceholder) {
-        return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a neutral Demo Mode placeholder instead of an unrelated sample (not newly generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
+        return `${turnPrefix}: No matching bundled Demo Sample was available. A neutral placeholder is shown instead. (Category: ${categoryLabel}; not a generated AI image; not generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
       }
       return `${turnPrefix}: No locally bundled Demo Sample matches "${run.prompt}" (${categoryLabel} — ${reason}). Shown below is a generic Demo Sample ${mediaWord} placeholder so you can inspect preview and download (not newly generated via fal.ai or Cloudflare Workers AI).${attachmentNotice}`;
     }
@@ -1120,7 +1122,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
               asset: motionPlaceholder,
               matchTier: "generic_fallback",
               isGenericFallback: true,
-              reason: `${run.matchResult.reason}; user selected motion video placeholder`,
+              reason: `${run.matchResult.reason}; generic motion video placeholder fallback`,
             };
           }
         } else if (selectedOptionIds.has("opt_generic_still")) {
@@ -1131,7 +1133,7 @@ export function createDemoAgentService(options: DemoAgentOptions = {}): DemoAgen
               asset: stillPlaceholder,
               matchTier: "generic_fallback",
               isGenericFallback: true,
-              reason: `${run.matchResult.reason}; user selected neutral still image placeholder`,
+              reason: "No matching bundled Demo Sample was available. A neutral placeholder is shown instead.",
             };
           }
         }

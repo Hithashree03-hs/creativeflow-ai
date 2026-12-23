@@ -5447,4 +5447,199 @@ describe("CreativeFlow AI StudioPage (isolated UI tests)", () => {
       window.history.replaceState(null, "", "/");
     }
   });
+
+  it("keeps evaluator authenticated and Demo Mode accessible when provider health returns 401 FAL_AUTH_INVALID or CLOUDFLARE_AUTH_INVALID, while still logging out on SESSION_EXPIRED", async () => {
+    const requestedUrls: string[] = [];
+    let agentProbeMode: "fal_invalid" | "session_expired" = "fal_invalid";
+    let cloudflareProbeCalls = 0;
+    let messageSendCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      requestedUrls.push(`${method} ${url}`);
+
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        return jsonResponse({
+          token: "eval_token_fal_401",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          ...TEST_AUTH_SESSION,
+        });
+      }
+      if (url.endsWith("/api/auth/me") && method === "GET") {
+        return jsonResponse({
+          ...TEST_AUTH_SESSION,
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/status") && method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "creativeflow-backend",
+          falConfigured: true,
+          cloudflareConfigured: true,
+          demoAvailable: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/api/health/agent") && method === "GET") {
+        if (agentProbeMode === "session_expired") {
+          return jsonResponse(
+            { error: { code: "SESSION_EXPIRED", message: "Session expired during probe." } },
+            401,
+          );
+        }
+        return jsonResponse(
+          {
+            authenticated: false,
+            error: {
+              code: "FAL_AUTH_INVALID",
+              message: "fal Agent API rejected FAL_KEY with HTTP 401. Check the server FAL_KEY configuration.",
+            },
+          },
+          401,
+        );
+      }
+      if (url.endsWith("/api/health/cloudflare") && method === "GET") {
+        cloudflareProbeCalls += 1;
+        return jsonResponse(
+          {
+            authenticated: false,
+            service: "cloudflare-workers-ai",
+            error: {
+              code: "CLOUDFLARE_AUTH_INVALID",
+              message: "Cloudflare Workers AI rejected CLOUDFLARE_API_TOKEN (HTTP 401).",
+            },
+          },
+          401,
+        );
+      }
+      if (url.endsWith("/api/conversations") && method === "GET") {
+        return jsonResponse({ conversations: [] });
+      }
+      if (url.endsWith("/api/conversations") && method === "POST") {
+        return jsonResponse({
+          conversation: {
+            id: "conv_fal_401",
+            falConversationId: "fal_conv_401",
+            title: "Provider 401 Test",
+            categoryHint: "image",
+            mode: "live",
+            provider: "fal",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            activeResponseId: null,
+            messages: [],
+          },
+        });
+      }
+      if (url.endsWith("/api/conversations/conv_fal_401/messages") && method === "POST") {
+        messageSendCalls += 1;
+        return jsonResponse(
+          {
+            error: {
+              code: "FAL_AUTH_INVALID",
+              message: "Message turn rejected: fal Agent API returned HTTP 401.",
+            },
+          },
+          401,
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      // 1. Before login, /api/health/agent is NOT called
+      window.history.replaceState(null, "", "/login");
+      render(<App />);
+      expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+      expect(requestedUrls.some((u) => u.includes("/api/health/agent"))).toBe(false);
+
+      // 2. Valid evaluator login succeeds and stays on / even though GET /api/health/agent returns 401 FAL_AUTH_INVALID
+      fireEvent.change(screen.getByLabelText("Evaluator Username"), {
+        target: { value: "evaluator1" },
+      });
+      fireEvent.change(screen.getByLabelText("Password"), {
+        target: { value: "ValidPassword-2026!" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Sign In to Studio/i }));
+
+      expect(await screen.findByText("Describe what you want to create.")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(requestedUrls.some((u) => u.includes("/api/health/agent"))).toBe(true);
+      });
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/");
+      });
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("eval_token_fal_401");
+      expect(screen.getByText("GoStudio Evaluator 1")).toBeInTheDocument();
+
+      // Switch to fal provider view so the Agent Auth Blocked warning and Try Demo Mode CTA render
+      const settingsBtn = screen.getByRole("button", { name: /settings/i });
+      fireEvent.click(settingsBtn);
+      fireEvent.click(screen.getByRole("button", { name: "Verify Cloudflare" }));
+      await waitFor(() => {
+        expect(cloudflareProbeCalls).toBe(1);
+      });
+      expect(
+        await screen.findByText(/Cloudflare Workers AI rejected CLOUDFLARE_API_TOKEN/i),
+      ).toBeInTheDocument();
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("eval_token_fal_401");
+      expect(screen.queryByText("Private Evaluator Studio Sign In")).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Live Image Provider"), {
+        target: { value: "fal" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+      expect(await screen.findByText("fal Agent API authentication failed")).toBeInTheDocument();
+      expect(screen.getByText("Agent Auth Blocked")).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "fal Agent API rejected FAL_KEY with HTTP 401. Check the server FAL_KEY configuration.",
+        ),
+      ).toBeInTheDocument();
+
+      // 3. Provider 401 FAL_AUTH_INVALID on message send keeps evaluator signed in
+      fireEvent.change(screen.getByLabelText("Creative prompt"), {
+        target: { value: "Minimalist ceramic mug" },
+      });
+      fireEvent.click(screen.getByLabelText("Send prompt"));
+      await waitFor(() => {
+        expect(messageSendCalls).toBe(1);
+      });
+      expect(
+        await screen.findByText("Message turn rejected: fal Agent API returned HTTP 401."),
+      ).toBeInTheDocument();
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("eval_token_fal_401");
+      expect(screen.queryByText("Private Evaluator Studio Sign In")).not.toBeInTheDocument();
+
+      // 4. Demo Mode remains accessible immediately when fal returns 401
+      fireEvent.click(screen.getByRole("button", { name: /^Demo Mode$/i }));
+      expect(await screen.findByText("Demo Mode (Simulated Studio Workflow)")).toBeInTheDocument();
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("eval_token_fal_401");
+
+      // 5. Refreshing the page preserves authenticated session even when /api/health/agent returns 401 FAL_AUTH_INVALID
+      cleanup();
+      render(<App />);
+      expect(await screen.findByText("Describe what you want to create.")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/");
+      });
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBe("eval_token_fal_401");
+
+      // 6. Contrasting case: genuine 401 SESSION_EXPIRED on /api/health/agent logs out and returns to /login
+      cleanup();
+      agentProbeMode = "session_expired";
+      render(<App />);
+      expect(await screen.findByText("Private Evaluator Studio Sign In")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Session expired during probe.");
+      await waitFor(() => {
+        expect(window.location.pathname).toBe("/login");
+      });
+      expect(window.sessionStorage.getItem("creativeflow_auth_token")).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
 });

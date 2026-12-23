@@ -76,6 +76,26 @@ export class ApiClientError extends Error {
   }
 }
 
+// 401 error codes that originate from upstream AI providers, login credential checks,
+// or signed media URLs rather than an expired/invalid evaluator session.
+const PROVIDER_AUTH_401_CODES = new Set(["FAL_AUTH_INVALID", "CLOUDFLARE_AUTH_INVALID"]);
+const NON_SESSION_401_CODES = new Set([
+  ...PROVIDER_AUTH_401_CODES,
+  "INVALID_CREDENTIALS",
+  "MEDIA_URL_EXPIRED",
+]);
+
+function extractErrorFields(payload: unknown): { code?: string; message?: string } {
+  if (!payload || typeof payload !== "object" || !("error" in payload)) {
+    return {};
+  }
+  const err = (payload as { error?: { code?: unknown; message?: unknown } }).error;
+  return {
+    code: typeof err?.code === "string" ? err.code : undefined,
+    message: typeof err?.message === "string" ? err.message : undefined,
+  };
+}
+
 async function parseErrorResponse(
   response: Response,
   options: { triggerUnauthorizedHandler?: boolean } = {},
@@ -84,21 +104,57 @@ async function parseErrorResponse(
   let message = `Request failed with status ${response.status}`;
 
   try {
-    const data = (await response.json()) as {
-      error?: { code?: string; message?: string };
-    };
-    code = data.error?.code ?? code;
-    message = data.error?.message ?? message;
+    const data = await response.json();
+    const extracted = extractErrorFields(data);
+    code = extracted.code ?? code;
+    message = extracted.message ?? message;
   } catch {
     // Keep default HTTP error status fallback.
   }
 
-  if (response.status === 401 && options.triggerUnauthorizedHandler !== false) {
+  if (
+    response.status === 401 &&
+    options.triggerUnauthorizedHandler !== false &&
+    !NON_SESSION_401_CODES.has(code)
+  ) {
     setAuthToken(null);
     unauthorizedHandler?.(message);
   }
 
   return new ApiClientError(response.status, code, message);
+}
+
+async function parseProviderAuthStatus(
+  response: Response,
+  fallbackMessage: string,
+): Promise<AgentAuthStatus> {
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  const { code: errorCode, message: errorMessage } = extractErrorFields(payload);
+
+  if (response.status === 401 && (!errorCode || !PROVIDER_AUTH_401_CODES.has(errorCode))) {
+    const message = errorMessage ?? `Request failed with status ${response.status}`;
+    setAuthToken(null);
+    unauthorizedHandler?.(message);
+    throw new ApiClientError(401, errorCode ?? "HTTP_401", message);
+  }
+
+  if (payload && typeof payload === "object" && "authenticated" in payload) {
+    return payload as AgentAuthStatus;
+  }
+
+  return {
+    authenticated: false,
+    error: {
+      code: errorCode ?? `HTTP_${response.status}`,
+      message: errorMessage ?? fallbackMessage,
+    },
+  };
 }
 
 async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
@@ -166,38 +222,18 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
 
 export async function fetchAgentAuthStatus(signal?: AbortSignal): Promise<AgentAuthStatus> {
   const response = await authorizedFetch("/health/agent", { signal });
-  if (response.status === 401) {
-    throw await parseErrorResponse(response);
-  }
-  try {
-    return (await response.json()) as AgentAuthStatus;
-  } catch {
-    return {
-      authenticated: false,
-      error: {
-        code: `HTTP_${response.status}`,
-        message: `Agent authentication check failed with status ${response.status}.`,
-      },
-    };
-  }
+  return parseProviderAuthStatus(
+    response,
+    `Agent authentication check failed with status ${response.status}.`,
+  );
 }
 
 export async function fetchCloudflareAuthStatus(signal?: AbortSignal): Promise<AgentAuthStatus> {
   const response = await authorizedFetch("/health/cloudflare", { signal });
-  if (response.status === 401) {
-    throw await parseErrorResponse(response);
-  }
-  try {
-    return (await response.json()) as AgentAuthStatus;
-  } catch {
-    return {
-      authenticated: false,
-      error: {
-        code: `HTTP_${response.status}`,
-        message: `Cloudflare Workers AI check failed with status ${response.status}.`,
-      },
-    };
-  }
+  return parseProviderAuthStatus(
+    response,
+    `Cloudflare Workers AI check failed with status ${response.status}.`,
+  );
 }
 
 export async function listConversations(signal?: AbortSignal): Promise<ConversationSummary[]> {

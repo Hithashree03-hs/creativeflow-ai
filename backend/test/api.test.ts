@@ -344,6 +344,47 @@ test("GET /api/health/agent distinguishes 403 AGENT preset vs 403 balance vs 200
   );
 });
 
+test("GET /api/health stays public while /api/health/agent requires auth and reports 401 FAL_AUTH_INVALID without breaking evaluator session", async () => {
+  await withServer(
+    {
+      conversations: {
+        list: async () => {
+          throw new AgentRequestError({
+            status: 401,
+            body: { error: { message: "Invalid API key" } },
+          });
+        },
+      } as unknown as AgentClient["conversations"],
+    },
+    undefined,
+    async (baseUrl, _store, user) => {
+      const publicHealthRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(publicHealthRes.status, 200);
+      const publicJson = (await publicHealthRes.json()) as { status: string; authRequired: boolean };
+      assert.equal(publicJson.status, "ok");
+      assert.equal(publicJson.authRequired, true);
+
+      const unauthAgentRes = await fetch(`${baseUrl}/api/health/agent`);
+      assert.equal(unauthAgentRes.status, 401);
+      const unauthAgentJson = (await unauthAgentRes.json()) as { error: { code: string } };
+      assert.equal(unauthAgentJson.error.code, "UNAUTHENTICATED");
+
+      const agentRes = await fetch(`${baseUrl}/api/health/agent`, { headers: user.headers });
+      assert.equal(agentRes.status, 401);
+      const agentJson = (await agentRes.json()) as {
+        authenticated: boolean;
+        error: { code: string; message: string };
+      };
+      assert.equal(agentJson.authenticated, false);
+      assert.equal(agentJson.error.code, "FAL_AUTH_INVALID");
+      assert.equal(agentJson.error.message.includes("test_key_123"), false);
+
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, { headers: user.headers });
+      assert.equal(meRes.status, 200);
+    },
+  );
+});
+
 test("Message streaming emits SSE snapshots, preserves continuity, and maps SDK errors", async () => {
   const createdRequests: Array<{ input: unknown; conversation?: string }> = [];
   let callCount = 0;

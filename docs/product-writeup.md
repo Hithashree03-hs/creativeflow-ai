@@ -1,51 +1,85 @@
-# CreativeFlow AI — Product Write-Up
+# CreativeFlow AI — Product Engineering Assignment
 
-## Product Concept
-CreativeFlow AI is a conversational creative studio that lets creators describe visual ideas in plain language and collaborate with an AI agent to produce and refine images. Instead of forcing users to pick raw API parameters and copy-paste prompts across single-shot tools, CreativeFlow AI acts as a creative partner: it clarifies ambiguous direction, routes live image generation through Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`) or the official fal Agent SDK (`@fal-ai/client@1.11.0-alpha.4`), discloses model pricing upfront, shows real-time progress over SSE, and supports multi-turn image edits via uploaded files or generated artifacts. Live video generation and editing are deferred to **Version 2 · Coming Soon**, while an explicit **Demo Mode** lets reviewers preview simulated image and video workflows using locally bundled samples.
+**Submitted to:** GoStudio.ai  
+**Project:** CreativeFlow AI — AI Creative Agent  
+**Role:** Product Engineering Intern
 
-## Target User & Problem
-- **Target users:** Product marketers, indie founders, creative directors, and content designers who need campaign visuals quickly without maintaining complex node graphs or model-specific prompt syntax.
-- **Core problem:** Existing generative UIs generally force a split between *chat assistants* (which cannot orchestrate multi-step media generation natively) and *model playgrounds* (which expose disconnected generation runs with no conversational memory). Iterating from "a studio mug photo" to "warmer golden-hour lighting" typically requires manual asset re-uploading and switching tools.
+## 1. Product Overview
 
-## Core User Journey
-1. **Start or pick a direction:** The user lands on a dark-first studio workspace with **All Studio**, **Image Studio**, and **Video Studio (`Version 2 · Coming Soon`)** views, curated starter prompts, and provider/model controls.
-2. **Describe intent naturally:** The user enters a creative brief (optionally setting a preferred aspect ratio, choosing Cloudflare Workers AI vs. fal Agent SDK, or attaching an uploaded reference image).
-3. **Clarify & approve when enabled:** When a request is underspecified (`on_ambiguity: "ask"`) or plan review is enabled (`reviewBeforeGenerating`), the agent pauses cleanly with interactive multiple-choice/free-text questions (`ClarificationCard`) or approval prompts before running generation steps.
-4. **Watch real execution:** Live status badges (`Queued`, `Generating`, `Direct fal Edit Endpoint`) and operation progress update over SSE (`snapshot` / `done` events with keepalives).
-5. **Inspect, iterate, and download:** Completed images render inline with full-resolution zoom preview, one-click **Edit Image** attachment reuse for multi-turn image editing, and session-verified local **Download**.
+CreativeFlow AI is a conversational AI creative studio that allows users to describe visual ideas in natural language and generate or edit images through an interactive interface.
 
-## Version 1 Scope & Prioritization
-To deliver a reliable working product rather than an over-scoped prototype, V1 strictly prioritizes the end-to-end conversational image loop while gating video cleanly to V2:
-- **Included in V1:**
-  - Responsive dark-first conversational workspace (desktop sidebar, mobile drawer, starter prompts, settings modal, pricing disclosure notices).
-  - Live image generation architecture integrating **Cloudflare Workers AI** (`@cf/black-forest-labs/flux-1-schnell`, zero-retry single-attempt safeguards) and the **fal Agent SDK** (`@fal-ai/client@1.11.0-alpha.4`) scoped to the four authorized text-to-image models (`fal-ai/flux/schnell` economical default, `fal-ai/flux/dev`, `google/nano-banana-2.1`, `openai/gpt-image-2`).
-  - Evaluator-only authentication (`EVALUATOR_ACCOUNTS_JSON`, bcrypt `passwordHash` required in production, no public signup, SHA-256 hashed sessions, cookie logout CSRF checks) and Neon PostgreSQL persistence (`PostgresAuthStore`, `PostgresConversationStore`, migrations `001` & `002`, fail-closed `sslmode=verify-full`) with in-memory stores for isolated dev/test.
-  - Uploaded image (`POST /api/media/upload`, magic-byte verified PNG/JPEG/WebP/GIF up to `15 MiB`; video uploads capped at `5 MiB` default via `MAX_VIDEO_UPLOAD_BYTES` or disabled at `0`, with `MAX_CONCURRENT_VIDEO_UPLOADS=2` and strict MP4 brand checking) and generated-artifact image editing (`FalAgentService` uploading via `client.storage.upload` and submitting directly against `google/nano-banana-2.1/edit` or `openai/gpt-image-2/edit` via single-attempt queue `POST` + SDK status/result polling, zero automatic submission retries).
-  - SSE progress streaming with 15s keepalives, cancellation, stream resumption, interactive clarifications and plan approvals (with atomic single-execution direct-edit approval claims, SQL/in-memory monotonic state protection, `falRequestId` retention, and local crash reconciliation without `FAL_KEY`), signed expiring media URLs (`MEDIA_URL_TTL_SECONDS=300` default) with `/api/media/refresh`, sandboxed SVG CSP (`default-src 'none'; sandbox`), and SSRF-hardened session-scoped downloads (`GET /api/media/download`) that cancel rejected upstream bodies.
-  - Explicit **Demo Mode** (`mode: "demo"`) providing simulated SSE progress, clarifications, approvals, and locally bundled sample image/video previews (`Demo Sample`) without calling external models.
-  - Honest **Version 2 · Coming Soon** gating for **Video Studio** (`403 FAL_VIDEO_NOT_AUTHORIZED`): live video generation and video editing are **not available** in V1.
-- **Deferred to V2:** Live video generation and video editing (`Video Studio`), external reference URL attachments, external object-storage streaming, multi-instance shared rate limiting, side-by-side model comparison, saved creative skills, audio/3D viewers, and billing/cost dashboards.
+The product is designed to make AI-powered creative workflows simple, accessible, and easy to explore. It combines a conversational frontend, backend AI-provider integrations, persistent storage, and secure evaluator authentication.
 
-## Technical Architecture
-- **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, and Lucide icons. A custom `useCreativeChat` hook consumes POST/GET Server-Sent Events (`text/event-stream`) using `fetch` stream parsing and replaces turn state on each complete snapshot emitted by the backend.
-- **Backend:** Express and TypeScript wrapping `@fal-ai/client@1.11.0-alpha.4` alongside `CloudflareImageService` (`@cf/black-forest-labs/flux-1-schnell`). All credentials (`FAL_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `AUTH_SECRET`, `DATABASE_URL`) remain strictly on the server. State is isolated behind `AuthStore` and `ConversationStore` interfaces backed by Neon PostgreSQL in production (`InMemoryAuthStore` / `InMemoryConversationStore` for isolated dev/test).
-- **fal Agent SDK Orchestration vs. Direct `/edit` Endpoints:** Text-to-image requests on fal run through `agent.responses.create` + `agent.responses.stream` with `preferredModels["text-to-image"]` pinned to the selected authorized model and a runtime operation guard canceling any unauthorized model selection. Uploaded and artifact image editing is orchestrated inside `FalAgentService` via `client.storage.upload` and a single-attempt queue `POST` (`createSingleAttemptFalSubscribe`, followed by SDK read-only `queue.subscribeToStatus` / `queue.result`) directly against the two authorized `/edit` endpoints (`google/nano-banana-2.1/edit` default, `openai/gpt-image-2/edit`) because `AgentGenerationTask` in `preferredModels` has no `"image-to-image"` slot and would otherwise auto-select `google/nano-banana-3/edit`.
-- **Secure Media Downloads:** Because browsers ignore `download` attributes on cross-origin CDN links, `/api/media/download` looks up artifacts strictly by `{ conversationId, artifactId, fileIndex }` in the active session (or valid signed URL), validates HTTPS/allowed fal hosts via shared `isAllowedArtifactMediaUrl()`, refreshes expiring URLs via `agent.artifacts.retrieve`, applies sandboxed SVG CSP (`default-src 'none'; sandbox`), cancels rejected upstream bodies, and streams assets with attachment headers.
+## 2. Version 1 — Implemented Features
 
-## Key Engineering Trade-Offs
-1. **Pinning `@fal-ai/client@1.11.0-alpha.4`:** Newer `1.11.0` and `1.11.0-alpha.6` builds do not export the `src/agent/` client module. Pinning `1.11.0-alpha.4` preserves typed `AgentClient` support while isolating SDK specifics inside `falAgent.ts`.
-2. **`responses.create` + `responses.stream` over `agent.run`:** Calling `responses.create` immediately yields a `responseId` so users can cancel mid-generation or reconnect interrupted streams rather than blocking on a single promise.
-3. **Hybrid Agent SDK + Direct `/edit` Routing:** Routing text-to-image through `agent.responses` preserves conversational planning and clarifications, while executing image edits directly on `google/nano-banana-2.1/edit` and `openai/gpt-image-2/edit` prevents the Agent SDK from defaulting to unauthorized endpoints while keeping unified SSE streaming and approval hooks.
-4. **PostgreSQL `BYTEA` persistence & single-instance limiters:** Storing uploads (`15 MiB` image / `5 MiB` default video) and Cloudflare outputs in Neon PostgreSQL `BYTEA` keeps deployment self-contained without introducing paid object storage, while in-memory rate limiters match the current single-instance Render footprint.
+The first version focuses on delivering the core image-generation experience.
 
-## Challenges, Limitations & Verification Status
-- **Video model restriction on `FAL_KEY`:** The current GoStudio `FAL_KEY` authorizes only the six image endpoints and returns HTTP `403` for video models. Live video generation and editing are disabled in V1 (`Video Studio` marked `Version 2 · Coming Soon`) without invoking unauthorized video endpoints or substituting Cloudflare Workers AI. Simulated video previews remain available only in explicit **Demo Mode**.
-- **Verification scope:** In production, read-only connectivity and credential checks (`GET /api/health`, `GET /api/health/agent`, `GET /api/health/cloudflare`) confirm active server configuration without spending credits. Live fal image generation, live fal image editing, and live Cloudflare inference have not been invoked during automated test suites; end-to-end orchestration, auth, persistence, durable direct-edit crash recovery, monotonic state guards, `falRequestId` preservation, local reconciliation without `FAL_KEY`, model allowlists, SSE streaming, uploads, and downloads are verified via isolated backend (`68/68` tests) and frontend (`27/27` tests) suites using mocked SDK and `fetch` doubles. Real Neon **staging** verification (`creativeflow-staging`, `neondb`, PostgreSQL `18.7`) passed in both Phase I and Phase K6.2 (`49/49` checks verifying K6.1 fixes after K6 surfaced two staging defects) with mocked AI responses and `0` leftover rows. Phase K6.3 completed an independent read-only audit (`READY FOR CODE FREEZE WITH WARNINGS`), and Phase K6.5 resolved the K6.4 High advisory (`GHSA-mrhx-c7xc-m3w5`) by upgrading backend `zod` from `3.25.76` to `4.6.7` with bounded array validation (`answers <= 20`, `selectedOptionIds <= 20`, `attachments <= 4`, `EVALUATOR_ACCOUNTS_JSON <= 100`), achieving `0` vulnerabilities across backend and frontend `npm audit`.
-- **Pending production rollout & storage trade-offs:** Production deployment, production Neon migrations, and live Render/Vercel dashboard and evaluator credential verification remain pending and unverified. Media payloads are buffered in memory prior to PostgreSQL `BYTEA` persistence (no external object storage yet); rate limiters are single-instance `MemoryStore` (no Redis/distributed store yet); interrupted `submitted` direct-edit runs fail closed as `FAL_SUBMISSION_UNCERTAIN` preserving `falRequestId` (no automated remote queue recovery yet); stateless signed media URLs (`300s` default) remain valid until expiry; in-memory fallback stores are used only when `DATABASE_URL` is omitted locally.
+- Conversational interface for submitting creative prompts.
+- Live AI image generation using Cloudflare Workers AI.
+- Configured fal Agent SDK integration with six authorized image-generation and editing endpoints.
+- Image upload and editing workflows.
+- Live generation progress and media previews.
+- Downloadable generated assets.
+- Separate Demo Mode and Live Mode.
+- Evaluator authentication and protected application access.
+- PostgreSQL persistence using Neon.
+- Usage quotas, request validation, and security protections.
 
-## Future Improvements (Version 2)
-- Live video generation and video editing (`Video Studio` / full video reference workflows) once video-authorized credentials are enabled.
-- External object-storage streaming (replacing PostgreSQL `BYTEA` buffering) and shared multi-instance rate limiting.
-- External reference URL attachments, side-by-side variant comparison, and saved creative skills.
-- Cost visibility and safety caps surfacing `usage.cost` and `conversations.generationSummary`.
-- Audio and 3D inline artifact players.
+**Demo Mode** uses simulated responses and bundled sample assets without calling external AI providers. **Live Mode** uses actual provider integrations and displays real generation results.
+
+## 3. Version 2 — Planned Enhancements
+
+The next version is planned to expand the creative studio with:
+
+- AI video generation.
+- Video editing workflows.
+- Advanced creative workflows.
+- Expanded media-generation capabilities.
+- Improved project and asset management.
+
+Live video generation is not enabled with the current provider authorization, so it is documented as a future enhancement rather than a completed feature.
+
+## 4. Technical Implementation
+
+| Component | Technology |
+|---|---|
+| Frontend | React, TypeScript, Vite, Tailwind CSS |
+| Backend | Node.js, Express, TypeScript |
+| AI Integration | fal Agent SDK, Cloudflare Workers AI |
+| Database | Neon PostgreSQL |
+| Real-time Updates | Server-Sent Events |
+| Hosting | Vercel and Render |
+
+The backend manages authentication, provider requests, usage controls, media processing, and database operations. Provider credentials are maintained server-side.
+
+## 5. Product Decisions and Current Limitations
+
+The implementation prioritizes a working Version 1 image-generation experience while keeping the architecture ready for future media capabilities.
+
+Demo Mode and Live Mode are deliberately isolated to prevent simulated outputs from being mistaken for actual AI-generated results.
+
+Cloudflare Workers AI is the currently working live image-generation option. The GoStudio-provided FAL key currently returns an HTTP 403 account-locked response during authentication verification. The FAL integration and authorized model configurations are included, but successful live execution across all six FAL endpoints is not claimed. Provider-side resolution is required.
+
+## 6. Testing and Deployment
+
+- Backend tests: **71/71 passed**
+- Frontend tests: **31/31 passed**
+- TypeScript checks and production builds: **Passed**
+- Frontend deployment: Vercel
+- Backend deployment: Render
+
+**GitHub Repository:** https://github.com/Hithashree03-hs/creativeflow-ai
+
+**Live Application:** https://creativeflow-ai-ecru.vercel.app
+
+**Backend Health:** https://creativeflow-ai-9gef.onrender.com/api/health
+
+**Demo Video:** [Insert your Google Drive demo video link]
+
+## 7. Conclusion
+
+CreativeFlow AI demonstrates the development of a full-stack conversational AI product, integrating AI-provider workflows, secure backend services, persistent data storage, and a user-friendly creative interface.
+
+Version 1 establishes the core image-generation experience, while Version 2 provides a roadmap for expanding the platform into a broader AI-powered creative studio.
+
+**Developed for the GoStudio.ai Product Engineering Intern assignment.**
